@@ -393,6 +393,10 @@ class _RecordingPageState extends State<RecordingPage> {
 String _groupThousands(int value) =>
     '$value'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => '\u202F');
 
+/// The vehicle shows tyre pressures in steps of 0.1 bar.
+num? _roundedToTenth(num? value) =>
+    value == null ? null : (value * 10).round() / 10;
+
 num? _liveValueFor(
   ReadingQuantity quantity,
   LiveVehicleInfo info,
@@ -405,16 +409,15 @@ num? _liveValueFor(
   // Rounded to whole units, as the vehicle's displays show them.
   ReadingQuantity.batteryTemp => info.batteryTempC?.round(),
   ReadingQuantity.chargePower => info.chargePowerKw?.round(),
-  ReadingQuantity.insideTemp ||
-  ReadingQuantity.chargePowerMax ||
   ReadingQuantity.tyrePressureFl ||
   ReadingQuantity.tyrePressureFr ||
   ReadingQuantity.tyrePressureRl ||
-  ReadingQuantity.tyrePressureRr ||
+  ReadingQuantity.tyrePressureRr => _roundedToTenth(info.tyreValues[quantity]),
   ReadingQuantity.tyreTempFl ||
   ReadingQuantity.tyreTempFr ||
   ReadingQuantity.tyreTempRl ||
-  ReadingQuantity.tyreTempRr => null,
+  ReadingQuantity.tyreTempRr => info.tyreValues[quantity],
+  ReadingQuantity.insideTemp || ReadingQuantity.chargePowerMax => null,
 };
 
 /// Human-readable status line and icon for [RecordingPhase].

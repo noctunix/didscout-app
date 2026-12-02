@@ -36,12 +36,14 @@ void main() {
     }
   });
 
-  test('the response cap fits a full 4095-byte ISO-TP reply as adapter text',
-      () {
-    // First frame (6 data bytes) plus 585 consecutive frames, 35 characters
-    // per printed line at most.
-    expect(plan.limits.maxResponseBytes, greaterThanOrEqualTo(586 * 35));
-  });
+  test(
+    'the response cap fits a full 4095-byte ISO-TP reply as adapter text',
+    () {
+      // First frame (6 data bytes) plus 585 consecutive frames, 35 characters
+      // per printed line at most.
+      expect(plan.limits.maxResponseBytes, greaterThanOrEqualTo(586 * 35));
+    },
+  );
 
   test('the outside temp. is planned once, every 60 s', () {
     final steps = plan.steps.where((s) => s.signalId == 'module7_22f446');
@@ -120,15 +122,15 @@ void main() {
       'module7_22f446',
       'module6_220311',
       'vag29-7B_221e10',
+      'tyres_2218a0',
+      'tyres_2218a1',
+      'tyres_2218a2',
+      'tyres_2218a3',
       'vag29-7B_2206c7',
       'vag29-7B_2206c8',
       'vag29-7B_220319',
       'vag29-7B_220340',
       'module6_222af7',
-      'tyres_2218a0',
-      'tyres_2218a1',
-      'tyres_2218a2',
-      'tyres_2218a3',
     ];
 
     test('reads only speed, energy, range, odometer, outside temp., '

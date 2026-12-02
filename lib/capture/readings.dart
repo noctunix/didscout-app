@@ -160,6 +160,7 @@ class LiveVehicleInfo {
     this.storedEnergyWh,
     this.batteryTempC,
     this.chargePowerKw,
+    this.tyreValues = const {},
   });
 
   static const empty = LiveVehicleInfo();
@@ -171,6 +172,10 @@ class LiveVehicleInfo {
   final int? storedEnergyWh;
   final double? batteryTempC;
   final double? chargePowerKw;
+
+  /// The per-wheel tyre pressures (bar) and temperatures (°C) that
+  /// currently hold a valid value; a wheel without one is absent.
+  final Map<ReadingQuantity, num> tyreValues;
 
   /// [estimateSocPercent] of [storedEnergyWh] at [batteryTempC] (°C, if
   /// known), or null while [storedEnergyWh] is unknown.
@@ -227,6 +232,22 @@ double? decodeBatteryTempC(Uint8List payload) {
 double? decodeChargePowerKw(Uint8List payload) {
   if (payload.length < 2) return null;
   return (((payload[0] << 8) | payload[1]) - 500) / 10;
+}
+
+/// Decodes a tyre DID (`2218A0`..`2218A3`, `70B`) positive payload for the
+/// wheel whose id byte is [wheelId] (`0x20`..`0x23` for front left, front
+/// right, rear left, rear right): byte 4 is the wheel id, byte 5 / 40 the
+/// pressure in bar and byte 6 - 40 the temperature in °C. Null when the
+/// payload is too short, names another wheel, or carries the module's
+/// no-value marker (pressure byte `0xFF`).
+({double pressureBar, int tempC})? decodeTyreReading(
+  Uint8List payload,
+  int wheelId,
+) {
+  if (payload.length < 7 || payload[4] != wheelId || payload[5] == 0xFF) {
+    return null;
+  }
+  return (pressureBar: payload[5] / 40, tempC: payload[6] - 40);
 }
 
 /// Estimates the state of charge the vehicle displays from

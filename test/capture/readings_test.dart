@@ -60,6 +60,35 @@ void main() {
     });
   });
 
+  group('decodeTyreReading', () {
+    Uint8List payload({int wheel = 0x21, int pressure = 98, int temp = 63}) =>
+        Uint8List.fromList([0x01, 0x02, 0x03, 0x04, wheel, pressure, temp]);
+
+    test('reads pressure in 1/40 bar and temperature with a 40 °C offset', () {
+      final reading = decodeTyreReading(payload(), 0x21)!;
+      expect(reading.pressureBar, 2.45);
+      expect(reading.tempC, 23);
+    });
+
+    test('treats a 0xFF pressure byte as no value', () {
+      expect(
+        decodeTyreReading(payload(pressure: 0xFF, temp: 0xA7), 0x21),
+        isNull,
+      );
+    });
+
+    test('rejects a payload that names another wheel', () {
+      expect(decodeTyreReading(payload(wheel: 0x22), 0x21), isNull);
+    });
+
+    test('rejects a payload that is too short', () {
+      expect(
+        decodeTyreReading(Uint8List.fromList([1, 2, 3, 4, 0x21, 98]), 0x21),
+        isNull,
+      );
+    });
+  });
+
   group('decodeBatteryTempC', () {
     test('uint16 big-endian, 1/8 degC, minus 40 degC', () {
       // 0x0204 = 516 -> 516 / 8 - 40 = 24.5 degC.

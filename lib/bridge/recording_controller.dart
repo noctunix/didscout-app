@@ -115,8 +115,37 @@ const int _battery12vIntervalMs = 600000;
 const String _tyresModuleId = 'tyres';
 const String _tyresRequestHeader = '70B';
 const String _tyresResponseHeader = '775';
-const List<String> _tyresDids = ['18A0', '18A1', '18A2', '18A3'];
 const int _tyresDidIntervalMs = 30000;
+const Duration _tyresFreshness = Duration(minutes: 5);
+
+/// Wheel id byte (front left, front right, rear left, rear right) the
+/// tyre DID with the same index answers with.
+const Map<
+  String,
+  ({int wheelId, ReadingQuantity pressure, ReadingQuantity temp})
+>
+_tyreWheels = {
+  'tyres_2218a0': (
+    wheelId: 0x20,
+    pressure: ReadingQuantity.tyrePressureFl,
+    temp: ReadingQuantity.tyreTempFl,
+  ),
+  'tyres_2218a1': (
+    wheelId: 0x21,
+    pressure: ReadingQuantity.tyrePressureFr,
+    temp: ReadingQuantity.tyreTempFr,
+  ),
+  'tyres_2218a2': (
+    wheelId: 0x22,
+    pressure: ReadingQuantity.tyrePressureRl,
+    temp: ReadingQuantity.tyreTempRl,
+  ),
+  'tyres_2218a3': (
+    wheelId: 0x23,
+    pressure: ReadingQuantity.tyrePressureRr,
+    temp: ReadingQuantity.tyreTempRr,
+  ),
+};
 
 /// Added to [AppSettings.readTimeoutMs] for [_bmsModuleId]'s own read
 /// deadline: recordings show this BMS still answering NRC `0x78`
@@ -155,7 +184,18 @@ class _LiveSignalSpec {
     this.command,
     this.responseHeader, [
     this.intervalMs,
-  ]);
+  ]) : maxAge = null;
+
+  /// A spec whose value stays visible for [maxAge] regardless of its
+  /// interval: the quiet-module backoff stretches such a step's reads far
+  /// beyond [intervalMs].
+  const _LiveSignalSpec.quiet(
+    this.moduleId,
+    this.command,
+    this.responseHeader,
+    this.intervalMs,
+    this.maxAge,
+  );
   final String moduleId;
   final String command;
   final String responseHeader;
@@ -164,13 +204,17 @@ class _LiveSignalSpec {
   /// [AppSettings.speedPollIntervalMs].
   final int? intervalMs;
 
+  final Duration? maxAge;
+
   int plannedIntervalMs(AppSettings settings) =>
       intervalMs ?? settings.speedPollIntervalMs;
 
-  Duration freshnessWindow(AppSettings settings) => Duration(
-    milliseconds: (plannedIntervalMs(settings) * _liveFreshnessIntervals)
-        .round(),
-  );
+  Duration freshnessWindow(AppSettings settings) =>
+      maxAge ??
+      Duration(
+        milliseconds: (plannedIntervalMs(settings) * _liveFreshnessIntervals)
+            .round(),
+      );
 }
 
 /// Planned in every mode: the speed because discovery is motion-aware and
@@ -219,6 +263,34 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
     '221E10',
     _bmsResponseHeader,
     30000,
+  ),
+  'tyres_2218a0': _LiveSignalSpec.quiet(
+    _tyresModuleId,
+    '2218A0',
+    _tyresResponseHeader,
+    _tyresDidIntervalMs,
+    _tyresFreshness,
+  ),
+  'tyres_2218a1': _LiveSignalSpec.quiet(
+    _tyresModuleId,
+    '2218A1',
+    _tyresResponseHeader,
+    _tyresDidIntervalMs,
+    _tyresFreshness,
+  ),
+  'tyres_2218a2': _LiveSignalSpec.quiet(
+    _tyresModuleId,
+    '2218A2',
+    _tyresResponseHeader,
+    _tyresDidIntervalMs,
+    _tyresFreshness,
+  ),
+  'tyres_2218a3': _LiveSignalSpec.quiet(
+    _tyresModuleId,
+    '2218A3',
+    _tyresResponseHeader,
+    _tyresDidIntervalMs,
+    _tyresFreshness,
   ),
 };
 
@@ -1787,6 +1859,7 @@ class RecordingController extends ChangeNotifier {
       int? storedEnergyWh;
       double? batteryTempC;
       double? chargePowerKw;
+      final tyreValues = <ReadingQuantity, num>{};
       DateTime? newSpeedReadAt;
       for (final exchange in state.exchanges) {
         if (exchange.transport != ObdTransportStatusMessage.ok ||
@@ -1808,6 +1881,15 @@ class RecordingController extends ChangeNotifier {
           spec.responseHeader,
         );
         if (payload == null) continue;
+        final wheel = _tyreWheels[exchange.signalId];
+        if (wheel != null) {
+          final tyre = decodeTyreReading(payload, wheel.wheelId);
+          if (tyre != null) {
+            tyreValues[wheel.pressure] = tyre.pressureBar;
+            tyreValues[wheel.temp] = tyre.tempC;
+          }
+          continue;
+        }
         switch (exchange.signalId) {
           case 'module7_22f40d':
             speedKmh = decodeSpeedKmh(payload);
@@ -1835,6 +1917,7 @@ class RecordingController extends ChangeNotifier {
         storedEnergyWh: storedEnergyWh,
         batteryTempC: batteryTempC,
         chargePowerKw: chargePowerKw,
+        tyreValues: tyreValues,
       );
       _updateAutomaticPhase(speedKmh, newSpeedReadAt);
     } catch (_) {
@@ -2143,14 +2226,6 @@ class RecordingController extends ChangeNotifier {
         responseHeader: _module6ResponseHeader,
         intervalMs: _battery12vIntervalMs,
       ),
-      for (final did in _tyresDids)
-        ObdStepMessage(
-          signalId: signalIdFor(_tyresModuleId, '22$did'),
-          moduleId: _tyresModuleId,
-          command: '22$did',
-          responseHeader: _tyresResponseHeader,
-          intervalMs: _tyresDidIntervalMs,
-        ),
       if (recordKnown) ...[
         ObdStepMessage(
           signalId: 'module7_22f449',
