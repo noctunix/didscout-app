@@ -125,6 +125,13 @@ const int _tyresDidIntervalMs = 30000;
 /// A starting value, not yet measured against a worse real-world case.
 const int _bmsReadDeadlineExtraMs = 10000;
 
+/// Cap on the adapter's raw reply text per read. A full ISO 15765-2
+/// payload of 4095 bytes is one first frame (6 data bytes) plus 585
+/// consecutive frames; each printed line is at most 8 header digits and
+/// 8 spaced bytes (PCI + 7 data) = 33 characters plus CR, rounded to 35
+/// for a stray LF: 586 * 35 = 20510, rounded up to 24 KiB for margin.
+const int _maxResponseBytes = 24 * 1024;
+
 /// How often [_bmsModuleId]'s DIDs `06C7`/`06C8` and the state-of-charge
 /// candidates `0319`/`0340` are read -- fixed steps for curve-fitting
 /// while charging, not decoded for a live tile.
@@ -2196,7 +2203,7 @@ class RecordingController extends ChangeNotifier {
         for (final read in recurringReads) read.step(surveyIntervalMs),
       ],
       limits: ObdLimitsMessage(
-        maxResponseBytes: 4096,
+        maxResponseBytes: _maxResponseBytes,
         adapterStepDeadlineMs: settings.readTimeoutMs,
         vehicleReadDeadlineMs: settings.readTimeoutMs,
         maxReadsPerSecond: settings.maxReadsPerSecond,

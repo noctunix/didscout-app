@@ -36,6 +36,13 @@ void main() {
     }
   });
 
+  test('the response cap fits a full 4095-byte ISO-TP reply as adapter text',
+      () {
+    // First frame (6 data bytes) plus 585 consecutive frames, 35 characters
+    // per printed line at most.
+    expect(plan.limits.maxResponseBytes, greaterThanOrEqualTo(586 * 35));
+  });
+
   test('the outside temp. is planned once, every 60 s', () {
     final steps = plan.steps.where((s) => s.signalId == 'module7_22f446');
     expect(steps, hasLength(1));
