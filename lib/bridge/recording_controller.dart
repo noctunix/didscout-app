@@ -156,9 +156,9 @@ const int _bmsReadDeadlineExtraMs = 10000;
 
 /// Cap on the adapter's raw reply text per read. A full ISO 15765-2
 /// payload of 4095 bytes is one first frame (6 data bytes) plus 585
-/// consecutive frames; each printed line is at most 8 header digits and
-/// 8 spaced bytes (PCI + 7 data) = 33 characters plus CR, rounded to 35
-/// for a stray LF: 586 * 35 = 20510, rounded up to 24 KiB for margin.
+/// consecutive frames; with `ATH1 ATS0` each printed line is at most 8
+/// header digits and 16 frame digits plus CR = 25 characters, so 586 lines
+/// stay below 15 kB. 24 KiB leaves room for a stray LF and spaces.
 const int _maxResponseBytes = 24 * 1024;
 
 /// How often [_bmsModuleId]'s DIDs `06C7`/`06C8` and the state-of-charge

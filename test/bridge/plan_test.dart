@@ -39,9 +39,9 @@ void main() {
   test(
     'the response cap fits a full 4095-byte ISO-TP reply as adapter text',
     () {
-      // First frame (6 data bytes) plus 585 consecutive frames, 35 characters
+      // First frame (6 data bytes) plus 585 consecutive frames, 25 characters
       // per printed line at most.
-      expect(plan.limits.maxResponseBytes, greaterThanOrEqualTo(586 * 35));
+      expect(plan.limits.maxResponseBytes, greaterThanOrEqualTo(586 * 25));
     },
   );
 
