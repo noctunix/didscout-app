@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:obdbridge/obdbridge.dart';
 // `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
 // test needs it anyway, to build a fake in place of the real native channel.
@@ -142,6 +143,16 @@ ObdLiveStateMessage _liveStateWithLink(ObdLinkStateValueMessage link) =>
     );
 
 void main() {
+  setUpAll(() {
+    PackageInfo.setMockInitialValues(
+      appName: 'didscout',
+      packageName: 'de.noctunix.didscout_app',
+      version: '1.0.0-test',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+  });
+
   // `RecordingController.start` wires `ObdEventsApi` (for discovery
   // results) through a real `BasicMessageChannel`, which needs a binding.
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -162,6 +173,7 @@ void main() {
       recordingsDirectory: () async => tempDir,
       sessionIdFactory: () => 'fixed-session-id',
       clock: () => DateTime.utc(2026, 1, 1, 12),
+      loadAppVersion: () async => '1.0.0-abc1234',
     );
   });
 
@@ -496,6 +508,16 @@ void main() {
     await controller.start();
 
     expect(requestedPermissions, isEmpty);
+  });
+
+  test('the plan marker records the app build version', () async {
+    await controller.start();
+
+    final plan = jsonDecode(
+      (await File(controller.markersFilePath!).readAsLines()).first,
+    );
+    expect(plan['type'], 'plan');
+    expect(plan['app_version'], '1.0.0-abc1234');
   });
 
   test('a connect failure leaves the controller startable again', () async {

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:obdbridge/obdbridge.dart';
 // `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
 // test needs it anyway, to build a fake in place of the real native channel.
@@ -243,6 +244,16 @@ Future<void> _startRecording(
 }
 
 void main() {
+  setUpAll(() {
+    PackageInfo.setMockInitialValues(
+      appName: 'didscout',
+      packageName: 'de.noctunix.didscout_app',
+      version: '1.0.0-test',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+  });
+
   Future<void> pumpPage(
     WidgetTester tester, {
     RecordingController? controller,

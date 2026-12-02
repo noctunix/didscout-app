@@ -34,6 +34,7 @@ import '../session/charge_reminder.dart';
 import '../session/experiments.dart';
 import '../session/session_markers.dart';
 import '../settings/app_settings.dart';
+import '../settings/app_version.dart' as app_version;
 import '../settings/settings_repository.dart';
 import 'bridge_read_executor.dart';
 import 'connection_status.dart';
@@ -409,6 +410,7 @@ class RecordingController extends ChangeNotifier {
     Duration testplanInitialDelay = const Duration(seconds: 8),
     Future<void> Function(List<ph.Permission>)? requestRuntimePermissions,
     Future<AppSettings> Function()? loadSettings,
+    Future<String> Function()? loadAppVersion,
     Future<DiscoveryState> Function()? loadDiscoveryState,
     Future<void> Function(DiscoveryState)? saveDiscoveryState,
   }) : _bridge = bridge ?? ObdBridge(DidscoutPolicy()),
@@ -424,6 +426,7 @@ class RecordingController extends ChangeNotifier {
        // ignore: prefer_initializing_formals
        _testplanInitialDelay = testplanInitialDelay,
        _loadSettings = loadSettings ?? const SettingsRepository().load,
+       _loadAppVersion = loadAppVersion ?? app_version.loadAppVersion,
        _loadDiscoveryState = loadDiscoveryState ?? _defaultLoadDiscoveryState,
        _saveDiscoveryState = saveDiscoveryState ?? _defaultSaveDiscoveryState,
        _clock = clock,
@@ -446,6 +449,7 @@ class RecordingController extends ChangeNotifier {
   final Duration _focusSampleInterval;
   final Duration _testplanInitialDelay;
   final Future<AppSettings> Function() _loadSettings;
+  final Future<String> Function() _loadAppVersion;
   final Future<DiscoveryState> Function() _loadDiscoveryState;
   final Future<void> Function(DiscoveryState) _saveDiscoveryState;
   final DateTime Function()? _clock;
@@ -1437,9 +1441,10 @@ class RecordingController extends ChangeNotifier {
       // The sidecar always exists once a recording has started, with the
       // actually-sent plan as its first line — created here, not lazily on
       // the first marker.
-      await File(
-        '$bufferFilePath.markers.jsonl',
-      ).writeAsString('${jsonEncode(_planSidecarLine(plan))}\n');
+      final appVersion = await _loadAppVersion();
+      await File('$bufferFilePath.markers.jsonl').writeAsString(
+        '${jsonEncode(_planSidecarLine(plan, appVersion: appVersion))}\n',
+      );
       // [markers] outlives a recording; only what no earlier sidecar has
       // received yet belongs in this one.
       final unflushed = List.of(_unflushedMarkers);
@@ -2304,8 +2309,14 @@ class RecordingController extends ChangeNotifier {
   /// [plan] exactly as sent to native rather than from this class's own
   /// header constants — so the sidecar always reflects what actually went
   /// out, even if a future plan version diverges from them.
-  static Map<String, dynamic> _planSidecarLine(ObdPlanMessage plan) => {
+  ///
+  /// [appVersion] identifies the app build that produced the recording.
+  static Map<String, dynamic> _planSidecarLine(
+    ObdPlanMessage plan, {
+    required String appVersion,
+  }) => {
     'type': 'plan',
+    'app_version': appVersion,
     'planId': plan.planId,
     'planVersion': plan.planVersion,
     'at': DateTime.now().toUtc().toIso8601String(),

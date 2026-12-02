@@ -24,7 +24,9 @@ void main() {
       tester.view.devicePixelRatio = originalDpr;
     });
 
-    await tester.pumpWidget(MaterialApp(home: SettingsPage()));
+    await tester.pumpWidget(
+      MaterialApp(home: SettingsPage(appVersion: () async => '1.0.0-abc1234')),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -34,6 +36,12 @@ void main() {
     expect(find.text('6000 ms'), findsOneWidget);
     expect(find.text('8'), findsOneWidget);
     expect(find.text('3 min'), findsOneWidget);
+  });
+
+  testWidgets('shows the build version at the bottom', (tester) async {
+    await pumpPage(tester);
+
+    expect(find.text('Version 1.0.0-abc1234'), findsOneWidget);
   });
 
   testWidgets('toggling a switch and saving persists it', (tester) async {

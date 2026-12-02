@@ -12,6 +12,27 @@ val releaseSigning = Properties().apply {
     if (releaseSigningFile.exists()) releaseSigningFile.inputStream().use(::load)
 }
 
+// Short commit hash of this checkout so a build can be traced to its source; "-dirty" marks
+// uncommitted changes to tracked files. Empty when git is missing or this is not a checkout.
+fun gitOutput(vararg args: String): String = try {
+    providers.exec {
+        workingDir = rootProject.projectDir
+        commandLine("git", *args)
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+} catch (e: Exception) {
+    ""
+}
+
+val gitCommit = gitOutput("rev-parse", "--short", "HEAD")
+val gitDirty = gitCommit.isNotEmpty() &&
+    gitOutput("status", "--porcelain", "--untracked-files=no").isNotEmpty()
+val appVersionName = if (gitCommit.isEmpty()) {
+    flutter.versionName
+} else {
+    "${flutter.versionName}-$gitCommit" + if (gitDirty) "-dirty" else ""
+}
+
 android {
     namespace = "de.noctunix.didscout_app"
     compileSdk = 37
@@ -34,7 +55,7 @@ android {
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
         versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionName = appVersionName
     }
 
     signingConfigs {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../bridge/recording_controller.dart';
 import '../settings/app_settings.dart';
+import '../settings/app_version.dart';
 import '../settings/settings_repository.dart';
 
 /// Settings only configure the recording — none of them block the owner
@@ -13,7 +14,9 @@ class SettingsPage extends StatefulWidget {
     super.key,
     SettingsRepository? repository,
     this.recordingController,
-  }) : repository = repository ?? const SettingsRepository();
+    Future<String> Function()? appVersion,
+  }) : repository = repository ?? const SettingsRepository(),
+       appVersion = appVersion ?? loadAppVersion;
 
   final SettingsRepository repository;
 
@@ -21,6 +24,9 @@ class SettingsPage extends StatefulWidget {
   /// running -- only used to show the measured reads/min next to the
   /// "Scout speed" section header; null otherwise.
   final RecordingController? recordingController;
+
+  /// Resolves the build's version name shown at the bottom of the page.
+  final Future<String> Function() appVersion;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -331,8 +337,34 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (v) =>
                       _update((s) => s.copyWith(adapterResponseTimeoutMs: v)),
                 ),
+                const Divider(),
+                _VersionLine(widget.appVersion),
               ],
             ),
+    );
+  }
+}
+
+class _VersionLine extends StatelessWidget {
+  const _VersionLine(this.loadVersion);
+
+  final Future<String> Function() loadVersion;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<String>(
+      future: loadVersion(),
+      builder: (context, snapshot) {
+        final version = snapshot.data;
+        if (version == null) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Text(
+            'Version $version',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        );
+      },
     );
   }
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:obdbridge/obdbridge.dart';
 // `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` --
 // this test needs it anyway, to build a fake in place of the real native
@@ -198,6 +199,16 @@ List<List<dynamic>> _sidecarModulesLines(String path) => [
 ];
 
 void main() {
+  setUpAll(() {
+    PackageInfo.setMockInitialValues(
+      appName: 'didscout',
+      packageName: 'de.noctunix.didscout_app',
+      version: '1.0.0-test',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+  });
+
   // `RecordingController.start` wires `ObdEventsApi` (for discovery
   // results) through a real `BasicMessageChannel`, which needs a binding.
   TestWidgetsFlutterBinding.ensureInitialized();
