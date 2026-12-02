@@ -125,9 +125,13 @@ const int _tyresDidIntervalMs = 30000;
 /// A starting value, not yet measured against a worse real-world case.
 const int _bmsReadDeadlineExtraMs = 10000;
 
-/// How often [_bmsModuleId]'s DIDs `06C7`/`06C8` are read -- fixed steps
-/// for curve-fitting while charging, not decoded for a live tile.
+/// How often [_bmsModuleId]'s DIDs `06C7`/`06C8` and the state-of-charge
+/// candidates `0319`/`0340` are read -- fixed steps for curve-fitting
+/// while charging, not decoded for a live tile.
 const int _bmsExtraDidIntervalMs = 30000;
+
+/// [_bmsModuleId] DIDs read as fixed steps every [_bmsExtraDidIntervalMs].
+const List<String> _bmsExtraDids = ['06C7', '06C8', '0319', '0340'];
 
 /// A live value counts for this many of its step's planned intervals after
 /// it was received, the same rule as [AppSettings.speedFreshnessWindow]:
@@ -2117,20 +2121,14 @@ class RecordingController extends ChangeNotifier {
           responseHeader: spec.responseHeader,
           intervalMs: spec.plannedIntervalMs(settings),
         ),
-      ObdStepMessage(
-        signalId: signalIdFor(_bmsModuleId, '2206C7'),
-        moduleId: _bmsModuleId,
-        command: '2206C7',
-        responseHeader: _bmsResponseHeader,
-        intervalMs: _bmsExtraDidIntervalMs,
-      ),
-      ObdStepMessage(
-        signalId: signalIdFor(_bmsModuleId, '2206C8'),
-        moduleId: _bmsModuleId,
-        command: '2206C8',
-        responseHeader: _bmsResponseHeader,
-        intervalMs: _bmsExtraDidIntervalMs,
-      ),
+      for (final did in _bmsExtraDids)
+        ObdStepMessage(
+          signalId: signalIdFor(_bmsModuleId, '22$did'),
+          moduleId: _bmsModuleId,
+          command: '22$did',
+          responseHeader: _bmsResponseHeader,
+          intervalMs: _bmsExtraDidIntervalMs,
+        ),
       ObdStepMessage(
         signalId: signalIdFor('module6', '222AF7'),
         moduleId: 'module6',

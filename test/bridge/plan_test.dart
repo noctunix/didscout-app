@@ -19,9 +19,9 @@ void main() {
   test('every known profile DID is read, plus the base signals', () {
     final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
     // Speed, energy, range, odometer, outside temp., charging power,
-    // battery temp., the BMS's 06C7/06C8 and 22F449/22F442; none of them
+    // battery temp., the BMS's 06C7/06C8/0319/0340 and 22F449/22F442; none of them
     // is also a profile DID.
-    expect(plan.steps.length, known + 11);
+    expect(plan.steps.length, known + 13);
   });
 
   test('signal ids are unique and name a planned module', () {
@@ -115,6 +115,8 @@ void main() {
       'vag29-7B_221e10',
       'vag29-7B_2206c7',
       'vag29-7B_2206c8',
+      'vag29-7B_220319',
+      'vag29-7B_220340',
       'module6_222af7',
       'tyres_2218a0',
       'tyres_2218a1',
@@ -136,6 +138,8 @@ void main() {
       expect(intervals['vag29-7B_221e10'], 30000);
       expect(intervals['vag29-7B_2206c7'], 30000);
       expect(intervals['vag29-7B_2206c8'], 30000);
+      expect(intervals['vag29-7B_220319'], 30000);
+      expect(intervals['vag29-7B_220340'], 30000);
       expect(intervals['module6_222af7'], 600000);
       expect(intervals['tyres_2218a0'], 30000);
     });
@@ -446,7 +450,7 @@ void main() {
       );
 
       final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
-      expect(withoutDiscovery.steps, hasLength(known + 11));
+      expect(withoutDiscovery.steps, hasLength(known + 13));
       expect(
         withoutDiscovery.steps.map((s) => s.signalId),
         isNot(contains('ecus11-7B0_222a00')),
