@@ -24,6 +24,14 @@ void main() {
     expect(plan.steps.length, known + 13);
   });
 
+  test('only the tyres module is exempt from the quiet-module backoff', () {
+    final exempt = {
+      for (final m in plan.modules)
+        if (m.exemptFromQuietBackoff) m.moduleId,
+    };
+    expect(exempt, {'tyres'});
+  });
+
   test('signal ids are unique and name a planned module', () {
     final ids = plan.steps.map((s) => s.signalId).toList();
     expect(ids.toSet().length, ids.length);

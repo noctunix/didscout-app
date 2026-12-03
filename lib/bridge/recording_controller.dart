@@ -367,7 +367,8 @@ class _RecurringRead {
 
 /// How long the native poller holds back a module whose planned reads keep
 /// answering NO DATA before probing it again (see
-/// `ObdLimitsMessage.quietModuleBackoffMs`) -- shorter than the survey
+/// `ObdLimitsMessage.quietModuleBackoffMs`; the tyre module is exempt, as it
+/// answers NO DATA between short data windows) -- shorter than the survey
 /// interval, so a module that wakes up loses at most one survey round.
 const int quietModuleBackoffMs = 120000;
 
@@ -2186,6 +2187,7 @@ class RecordingController extends ChangeNotifier {
         requestHeader: _tyresRequestHeader,
         responseHeader: _tyresResponseHeader,
       ),
+      exemptFromQuietBackoff: true,
     );
 
     final recordKnown =
@@ -2317,9 +2319,9 @@ class RecordingController extends ChangeNotifier {
   }) => {
     'type': 'plan',
     'app_version': appVersion,
+    'obdbridge_version': obdbridgeVersion,
     'planId': plan.planId,
     'planVersion': plan.planVersion,
-    'obdbridge_version': obdbridgeVersion,
     'at': DateTime.now().toUtc().toIso8601String(),
     'modules': [
       for (final module in plan.modules)
