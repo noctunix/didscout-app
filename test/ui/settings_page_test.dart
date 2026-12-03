@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:obdbridge/obdbridge.dart';
 
 import 'package:didscout_app/settings/app_settings.dart';
 import 'package:didscout_app/settings/settings_repository.dart';
@@ -41,7 +42,10 @@ void main() {
   testWidgets('shows the build version at the bottom', (tester) async {
     await pumpPage(tester);
 
-    expect(find.text('Version 1.0.0-abc1234'), findsOneWidget);
+    expect(
+      find.text('Version 1.0.0-abc1234 · obdbridge $obdbridgeVersion'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('toggling a switch and saving persists it', (tester) async {

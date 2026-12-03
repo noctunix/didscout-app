@@ -518,6 +518,7 @@ void main() {
     );
     expect(plan['type'], 'plan');
     expect(plan['app_version'], '1.0.0-abc1234');
+    expect(plan['obdbridge_version'], obdbridgeVersion);
   });
 
   test('a connect failure leaves the controller startable again', () async {

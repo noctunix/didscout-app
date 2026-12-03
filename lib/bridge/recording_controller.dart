@@ -2319,6 +2319,7 @@ class RecordingController extends ChangeNotifier {
     'app_version': appVersion,
     'planId': plan.planId,
     'planVersion': plan.planVersion,
+    'obdbridge_version': obdbridgeVersion,
     'at': DateTime.now().toUtc().toIso8601String(),
     'modules': [
       for (final module in plan.modules)

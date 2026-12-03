@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:obdbridge/obdbridge.dart';
 
 import '../bridge/recording_controller.dart';
 import '../settings/app_settings.dart';
@@ -360,7 +361,7 @@ class _VersionLine extends StatelessWidget {
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           child: Text(
-            'Version $version',
+            'Version $version · obdbridge $obdbridgeVersion',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         );
