@@ -41,18 +41,16 @@ import 'connection_status.dart';
 import 'didscout_policy.dart';
 import 'vag_ppe_plan_data.dart';
 
-/// Forwards obdbridge's one-shot result events to the discovery executor
-/// currently serving a recording; registered exclusively while one is
-/// active, since nothing else in this app listens for [ObdEventsApi]
-/// events today.
-class _DiscoveryEventsBridge implements ObdEventsApi {
-  _DiscoveryEventsBridge(this._executor);
+/// Forwards obdbridge's one-shot result events to [_onResult]; registered
+/// exclusively while a recording is active, since nothing else in this app
+/// listens for [ObdEventsApi] events today.
+class _OneShotEventsBridge implements ObdEventsApi {
+  _OneShotEventsBridge(this._onResult);
 
-  final BridgeReadExecutor _executor;
+  final void Function(ObdSignalExchangeMessage result) _onResult;
 
   @override
-  void onOneShotResult(ObdSignalExchangeMessage result) =>
-      _executor.deliverOneShotResult(result);
+  void onOneShotResult(ObdSignalExchangeMessage result) => _onResult(result);
 
   @override
   void onLinkState(ObdLinkStateMessage state) {}
@@ -112,36 +110,62 @@ const String _bmsResponseHeader = '17FE007B';
 const int _battery12vIntervalMs = 600000;
 
 /// The tyre pressure monitor. The vehicle only updates its tyre data above
-/// about 25 km/h; below that the reads answer NO DATA.
+/// about 25 km/h; below that the reads answer NO DATA. The ECU also only
+/// answers once it has not been addressed for about 100 s, and any access
+/// restarts that pause, so nothing but [_tyresProbeSignalId] (every
+/// [_tyresProbeIntervalMs]) and, right after it was answered,
+/// [_tyresFollowUps] may address it: an ECU that answered the probe
+/// stays reachable for a few seconds, one that did not answers nothing more
+/// in that visit.
 const String _tyresModuleId = 'tyres';
 const String _tyresRequestHeader = '70B';
 const String _tyresResponseHeader = '775';
-const int _tyresDidIntervalMs = 30000;
+const int _tyresProbeIntervalMs = 120000;
 const Duration _tyresFreshness = Duration(minutes: 5);
+const String _tyresProbeSignalId = 'tyres_2218a0';
+
+/// The other wheels' reads queued once the probe answered, by signal id.
+const Map<String, String> _tyresFollowUps = {
+  'tyres_2218a1': '2218A1',
+  'tyres_2218a2': '2218A2',
+  'tyres_2218a3': '2218A3',
+};
+
+/// A probe answer older than this no longer says the ECU is awake.
+const Duration _tyresProbeAwakeWindow = Duration(seconds: 10);
 
 /// Wheel id byte (front left, front right, rear left, rear right) the
 /// tyre DID with the same index answers with.
 const Map<
   String,
-  ({int wheelId, ReadingQuantity pressure, ReadingQuantity temp})
+  ({
+    String command,
+    int wheelId,
+    ReadingQuantity pressure,
+    ReadingQuantity temp,
+  })
 >
 _tyreWheels = {
   'tyres_2218a0': (
+    command: '2218A0',
     wheelId: 0x20,
     pressure: ReadingQuantity.tyrePressureFl,
     temp: ReadingQuantity.tyreTempFl,
   ),
   'tyres_2218a1': (
+    command: '2218A1',
     wheelId: 0x21,
     pressure: ReadingQuantity.tyrePressureFr,
     temp: ReadingQuantity.tyreTempFr,
   ),
   'tyres_2218a2': (
+    command: '2218A2',
     wheelId: 0x22,
     pressure: ReadingQuantity.tyrePressureRl,
     temp: ReadingQuantity.tyreTempRl,
   ),
   'tyres_2218a3': (
+    command: '2218A3',
     wheelId: 0x23,
     pressure: ReadingQuantity.tyrePressureRr,
     temp: ReadingQuantity.tyreTempRr,
@@ -265,32 +289,11 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
     _bmsResponseHeader,
     30000,
   ),
-  'tyres_2218a0': _LiveSignalSpec.quiet(
+  _tyresProbeSignalId: _LiveSignalSpec.quiet(
     _tyresModuleId,
     '2218A0',
     _tyresResponseHeader,
-    _tyresDidIntervalMs,
-    _tyresFreshness,
-  ),
-  'tyres_2218a1': _LiveSignalSpec.quiet(
-    _tyresModuleId,
-    '2218A1',
-    _tyresResponseHeader,
-    _tyresDidIntervalMs,
-    _tyresFreshness,
-  ),
-  'tyres_2218a2': _LiveSignalSpec.quiet(
-    _tyresModuleId,
-    '2218A2',
-    _tyresResponseHeader,
-    _tyresDidIntervalMs,
-    _tyresFreshness,
-  ),
-  'tyres_2218a3': _LiveSignalSpec.quiet(
-    _tyresModuleId,
-    '2218A3',
-    _tyresResponseHeader,
-    _tyresDidIntervalMs,
+    _tyresProbeIntervalMs,
     _tyresFreshness,
   ),
 };
@@ -406,6 +409,7 @@ class RecordingController extends ChangeNotifier {
     DateTime Function()? clock,
     this._scanDurationMs = 8000,
     Duration tickInterval = const Duration(seconds: 5),
+    Duration tyreWatchInterval = const Duration(seconds: 1),
     this._discoveryPumpInterval = const Duration(seconds: 2),
     this._focusSampleInterval = phaseFocusSampleInterval,
     Duration testplanInitialDelay = const Duration(seconds: 8),
@@ -424,6 +428,8 @@ class RecordingController extends ChangeNotifier {
        // constructor parameter name must stay public for tests to pass it.
        // ignore: prefer_initializing_formals
        _tickInterval = tickInterval,
+       // ignore: prefer_initializing_formals
+       _tyreWatchInterval = tyreWatchInterval,
        // ignore: prefer_initializing_formals
        _testplanInitialDelay = testplanInitialDelay,
        _loadSettings = loadSettings ?? const SettingsRepository().load,
@@ -456,6 +462,17 @@ class RecordingController extends ChangeNotifier {
   final DateTime Function()? _clock;
 
   DateTime _now() => (_clock ?? DateTime.now)();
+
+  final Duration _tyreWatchInterval;
+  Timer? _tyreWatchTimer;
+  bool _tyreWatchInFlight = false;
+  bool _oneShotEventsAttached = false;
+  int? _tyreProbeSeenAtEpochMs;
+
+  /// Tyre values by quantity with the time they were read: the probe and
+  /// its one-shot follow-ups land in different places, and a NO DATA probe
+  /// must not erase what an earlier visit measured.
+  final Map<ReadingQuantity, ({num value, DateTime at})> _tyreHeld = {};
 
   BridgeReadExecutor? _discoveryExecutor;
   DiscoveryEngine? _discoveryEngine;
@@ -536,6 +553,12 @@ class RecordingController extends ChangeNotifier {
   /// real platform channel.
   @visibleForTesting
   BridgeReadExecutor? get discoveryExecutorForTesting => _discoveryExecutor;
+
+  /// Feeds [result] through the handler of obdbridge's one-shot result
+  /// events, as the platform channel would.
+  @visibleForTesting
+  void deliverOneShotResultForTesting(ObdSignalExchangeMessage result) =>
+      _handleOneShotResult(result);
 
   /// The discovery engine currently serving a recording, if any -- tests
   /// use this to inspect scan progress/hits directly.
@@ -1522,17 +1545,120 @@ class RecordingController extends ChangeNotifier {
   void _startTicking() {
     _tickTimer?.cancel();
     _tickTimer = Timer.periodic(_tickInterval, (_) => unawaited(_tick()));
+    _tyreWatchTimer?.cancel();
+    _tyreWatchTimer = Timer.periodic(
+      _tyreWatchInterval,
+      (_) => unawaited(_watchTyreProbe()),
+    );
   }
 
   void _stopTicking() {
     _tickTimer?.cancel();
     _tickTimer = null;
+    _tyreWatchTimer?.cancel();
+    _tyreWatchTimer = null;
     _liveInfo = LiveVehicleInfo.empty;
     _speedReadAt = null;
     _linkState = null;
     _connectionStatus = null;
     _reconnectingSince = null;
     _reconnectPollAttempts = 0;
+  }
+
+  void _attachOneShotEvents() {
+    if (_oneShotEventsAttached) return;
+    ObdEventsApi.setUp(_OneShotEventsBridge(_handleOneShotResult));
+    _oneShotEventsAttached = true;
+  }
+
+  void _handleOneShotResult(ObdSignalExchangeMessage result) {
+    if (_tyresFollowUps.containsKey(result.signalId)) {
+      _holdTyreExchange(result);
+    } else {
+      _discoveryExecutor?.deliverOneShotResult(result);
+    }
+  }
+
+  /// Remembers the tyre values [exchange] (a reply to one tyre DID) carries,
+  /// for [_tyresFreshness]; anything but a valid reply changes nothing.
+  void _holdTyreExchange(ObdSignalExchangeMessage exchange) {
+    final wheel = _tyreWheels[exchange.signalId];
+    final raw = exchange.rawResponseText;
+    final receivedAtEpochMs = exchange.receivedAtEpochMs;
+    if (wheel == null ||
+        exchange.transport != ObdTransportStatusMessage.ok ||
+        raw == null ||
+        receivedAtEpochMs == null) {
+      return;
+    }
+    final payload = decodePositivePayload(
+      wheel.command,
+      raw,
+      _tyresResponseHeader,
+    );
+    final tyre = payload == null
+        ? null
+        : decodeTyreReading(payload, wheel.wheelId);
+    if (tyre == null) return;
+    final at = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
+    _tyreHeld[wheel.pressure] = (value: tyre.pressureBar, at: at);
+    _tyreHeld[wheel.temp] = (value: tyre.tempC, at: at);
+  }
+
+  /// Looks for a new answer to the recurring tyre probe and, when the ECU
+  /// replied (a valid payload, even one without values: it is awake either
+  /// way), queues the other three wheels' reads right behind it, while the
+  /// ECU can still be reached. Polled faster than [_tick]: the window is a
+  /// few seconds long. A NO DATA probe queues nothing; the next probe is the
+  /// only read the ECU gets.
+  Future<void> _watchTyreProbe() async {
+    if (_tyreWatchInFlight) return;
+    _tyreWatchInFlight = true;
+    try {
+      final state = await _bridge.liveState([_tyresProbeSignalId]);
+      final exchange = state.exchanges
+          .where((e) => e.signalId == _tyresProbeSignalId)
+          .firstOrNull;
+      final receivedAtEpochMs = exchange?.receivedAtEpochMs;
+      if (exchange == null ||
+          exchange.transport != ObdTransportStatusMessage.ok ||
+          exchange.rawResponseText == null ||
+          receivedAtEpochMs == null ||
+          receivedAtEpochMs == _tyreProbeSeenAtEpochMs) {
+        return;
+      }
+      _tyreProbeSeenAtEpochMs = receivedAtEpochMs;
+      final receivedAt = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
+      if (_now().difference(receivedAt) > _tyresProbeAwakeWindow ||
+          decodePositivePayload(
+                '2218A0',
+                exchange.rawResponseText!,
+                _tyresResponseHeader,
+              ) ==
+              null) {
+        return;
+      }
+      _holdTyreExchange(exchange);
+      await _bridge.enqueueOneShot(
+        [_tyresModule()],
+        [
+          for (final MapEntry(key: signalId, value: command)
+              in _tyresFollowUps.entries)
+            ObdStepMessage(
+              signalId: signalId,
+              moduleId: _tyresModuleId,
+              command: command,
+              responseHeader: _tyresResponseHeader,
+              intervalMs: 0,
+            ),
+        ],
+      );
+    } catch (_) {
+      // Best effort: without a link or a recording there is nothing to
+      // follow up, and the next probe starts over.
+    } finally {
+      _tyreWatchInFlight = false;
+    }
   }
 
   /// Starts the discovery engine, focus sampling ([_sampleFocus]) and
@@ -1545,6 +1671,7 @@ class RecordingController extends ChangeNotifier {
     DiscoveryState discoveryState,
     Set<String> sidecarModuleIds,
   ) {
+    _attachOneShotEvents();
     if (!_settings.scoutWhileRecording) return;
     _discoveryState = discoveryState;
     final sidecarPath = markersFilePath!;
@@ -1561,7 +1688,6 @@ class RecordingController extends ChangeNotifier {
           _claimFocusResult(result) || _claimExperimentResult(result),
     );
     _discoveryExecutor = executor;
-    ObdEventsApi.setUp(_DiscoveryEventsBridge(executor));
     _sessionDiscoveryHits = 0;
     final engine = DiscoveryEngine(
       executor: executor,
@@ -1814,9 +1940,12 @@ class RecordingController extends ChangeNotifier {
     _discoveryUiState = null;
     _sessionDiscoveryHits = 0;
     engine?.dispose();
-    if (engine != null) {
+    if (_oneShotEventsAttached) {
       ObdEventsApi.setUp(null);
+      _oneShotEventsAttached = false;
     }
+    _tyreHeld.clear();
+    _tyreProbeSeenAtEpochMs = null;
     if (discoveryState != null) {
       try {
         await _saveDiscoveryState(discoveryState);
@@ -1845,6 +1974,17 @@ class RecordingController extends ChangeNotifier {
     }
   }
 
+  static ObdModuleMessage _tyresModule() => ObdModuleMessage(
+    moduleId: _tyresModuleId,
+    protocol: ObdProtocol.elevenBitCan.wireValue,
+    setup: buildModuleSetupCommands(
+      protocol: ObdProtocol.elevenBitCan,
+      requestHeader: _tyresRequestHeader,
+      responseHeader: _tyresResponseHeader,
+    ),
+    exemptFromQuietBackoff: true,
+  );
+
   /// Queries [ObdBridge.liveState] for this plan's signals and decodes
   /// whatever answered into [_liveInfo]. A value only counts while it was
   /// received within its step's [_LiveSignalSpec.freshnessWindow]; an
@@ -1865,7 +2005,6 @@ class RecordingController extends ChangeNotifier {
       int? storedEnergyWh;
       double? batteryTempC;
       double? chargePowerKw;
-      final tyreValues = <ReadingQuantity, num>{};
       DateTime? newSpeedReadAt;
       for (final exchange in state.exchanges) {
         if (exchange.transport != ObdTransportStatusMessage.ok ||
@@ -1887,15 +2026,6 @@ class RecordingController extends ChangeNotifier {
           spec.responseHeader,
         );
         if (payload == null) continue;
-        final wheel = _tyreWheels[exchange.signalId];
-        if (wheel != null) {
-          final tyre = decodeTyreReading(payload, wheel.wheelId);
-          if (tyre != null) {
-            tyreValues[wheel.pressure] = tyre.pressureBar;
-            tyreValues[wheel.temp] = tyre.tempC;
-          }
-          continue;
-        }
         switch (exchange.signalId) {
           case 'module7_22f40d':
             speedKmh = decodeSpeedKmh(payload);
@@ -1923,7 +2053,10 @@ class RecordingController extends ChangeNotifier {
         storedEnergyWh: storedEnergyWh,
         batteryTempC: batteryTempC,
         chargePowerKw: chargePowerKw,
-        tyreValues: tyreValues,
+        tyreValues: {
+          for (final MapEntry(:key, :value) in _tyreHeld.entries)
+            if (now.difference(value.at) <= _tyresFreshness) key: value.value,
+        },
       );
       _updateAutomaticPhase(speedKmh, newSpeedReadAt);
     } catch (_) {
@@ -2179,17 +2312,7 @@ class RecordingController extends ChangeNotifier {
       readDeadlineMs: settings.readTimeoutMs + _bmsReadDeadlineExtraMs,
     );
 
-    final tyres = ObdModuleMessage(
-      moduleId: _tyresModuleId,
-      protocol: ObdProtocol.elevenBitCan.wireValue,
-      setup: buildModuleSetupCommands(
-        protocol: ObdProtocol.elevenBitCan,
-        requestHeader: _tyresRequestHeader,
-        responseHeader: _tyresResponseHeader,
-      ),
-      exemptFromQuietBackoff: true,
-    );
-
+    final tyres = _tyresModule();
     final recordKnown =
         settings.recordingMode == RecordingMode.scoutAndRecordKnown;
     final fixedModules = [module7, module8, module6, bms, tyres];

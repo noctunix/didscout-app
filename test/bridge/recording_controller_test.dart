@@ -127,6 +127,18 @@ class _FakeNativeObdApi extends NativeObdApi {
     return result;
   }
 
+  /// Every module/step batch accepted through [enqueueOneShot].
+  final List<(List<ObdModuleMessage>, List<ObdStepMessage>)> enqueued = [];
+
+  @override
+  Future<ObdOneShotEnqueueResultMessage> enqueueOneShot(
+    List<ObdModuleMessage> modules,
+    List<ObdStepMessage> steps,
+  ) async {
+    enqueued.add((modules, steps));
+    return ObdOneShotEnqueueResultMessage.accepted;
+  }
+
   @override
   Future<ObdRecordingStateMessage> recordingState() async {
     final result = recordingStateResult;
@@ -789,6 +801,134 @@ void main() {
       expect(marker.speedKmh, isNull);
       // Lets the marker's sidecar append land before the directory goes.
       await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      await controller.stop();
+    });
+  });
+
+  group('tyre probe', () {
+    final now = DateTime.utc(2026, 1, 1, 12);
+
+    /// Reply to `2218A<index>`: after the DID come four filler bytes, the
+    /// wheel id, the pressure (98 = 2.45 bar) and the temperature (63 = 23 C).
+    String tyreReply(int index, {int pressure = 98, int temp = 63}) {
+      String hex(int v) => v.toRadixString(16).padLeft(2, '0').toUpperCase();
+      return [
+        '775 10 0A 62 18 ${hex(0xA0 + index)} 01 02 03',
+        '775 21 04 ${hex(0x20 + index)} ${hex(pressure)} ${hex(temp)}',
+      ].join('\n');
+    }
+
+    ObdSignalExchangeMessage probe(
+      String? raw, {
+      Duration age = const Duration(seconds: 1),
+      int index = 0,
+    }) => ObdSignalExchangeMessage(
+      signalId: 'tyres_2218a$index',
+      transport: ObdTransportStatusMessage.ok,
+      rawResponseText: raw,
+      receivedAtEpochMs: now.subtract(age).millisecondsSinceEpoch,
+    );
+
+    Future<void> startWithProbe(ObdSignalExchangeMessage exchange) async {
+      fakeNative.liveStateResult = ObdLiveStateMessage(
+        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+        timebaseId: 't1',
+        exchanges: [exchange],
+      );
+      controller = RecordingController(
+        requestRuntimePermissions: (_) async {},
+        bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
+        recordingsDirectory: () async => tempDir,
+        sessionIdFactory: () => 'fixed-session-id',
+        clock: () => now,
+        tickInterval: const Duration(milliseconds: 1),
+        tyreWatchInterval: const Duration(milliseconds: 1),
+        loadSettings: () async => const AppSettings.defaultValues().copyWith(
+          scoutWhileRecording: false,
+        ),
+      );
+      await controller.start();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+
+    test('an answered probe queues the other three wheels once, on the '
+        'tyre module, and shows its own wheel', () async {
+      await startWithProbe(probe(tyreReply(0)));
+
+      expect(fakeNative.enqueued, hasLength(1));
+      final (modules, steps) = fakeNative.enqueued.single;
+      expect([for (final m in modules) m.moduleId], ['tyres']);
+      expect(modules.single.setup, contains('ATSH70B'));
+      expect(
+        [for (final s in steps) s.command],
+        ['2218A1', '2218A2', '2218A3'],
+      );
+      expect(
+        [for (final s in steps) s.signalId],
+        ['tyres_2218a1', 'tyres_2218a2', 'tyres_2218a3'],
+      );
+      expect(
+        controller.liveInfo.tyreValues[ReadingQuantity.tyrePressureFl],
+        2.45,
+      );
+      expect(controller.liveInfo.tyreValues[ReadingQuantity.tyreTempFl], 23);
+
+      await controller.stop();
+    });
+
+    test('a probe that carries the no-value marker still wakes the '
+        'follow-ups but shows nothing', () async {
+      await startWithProbe(probe(tyreReply(0, pressure: 0xFF, temp: 0xA7)));
+
+      expect(fakeNative.enqueued, hasLength(1));
+      expect(controller.liveInfo.tyreValues, isEmpty);
+
+      await controller.stop();
+    });
+
+    test('a NO DATA probe queues nothing', () async {
+      await startWithProbe(probe('NO DATA'));
+
+      expect(fakeNative.enqueued, isEmpty);
+
+      await controller.stop();
+    });
+
+    test(
+      'a probe answered long ago no longer proves the ECU is awake',
+      () async {
+        await startWithProbe(
+          probe(tyreReply(0), age: const Duration(seconds: 11)),
+        );
+
+        expect(fakeNative.enqueued, isEmpty);
+
+        await controller.stop();
+      },
+    );
+
+    test('follow-up results from the one-shot events show their wheels, '
+        'and a later NO DATA probe keeps the values', () async {
+      await startWithProbe(probe(tyreReply(0)));
+      controller
+        ..deliverOneShotResultForTesting(probe(tyreReply(1), index: 1))
+        ..deliverOneShotResultForTesting(
+          probe(tyreReply(2, pressure: 0xFF, temp: 0xA7), index: 2),
+        );
+      fakeNative.liveStateResult = ObdLiveStateMessage(
+        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+        timebaseId: 't1',
+        exchanges: [probe('NO DATA')],
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final values = controller.liveInfo.tyreValues;
+      expect(values[ReadingQuantity.tyrePressureFl], 2.45);
+      expect(values[ReadingQuantity.tyrePressureFr], 2.45);
+      expect(values[ReadingQuantity.tyreTempFr], 23);
+      expect(values.containsKey(ReadingQuantity.tyrePressureRl), isFalse);
+      expect(fakeNative.enqueued, hasLength(1));
 
       await controller.stop();
     });
