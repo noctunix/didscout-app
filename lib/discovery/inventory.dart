@@ -15,12 +15,20 @@ const int phantomEcu11RequestId = 0x700;
 /// Module id a sweep hit at [phantomEcu11RequestId] was persisted under.
 const String phantomEcu11EcuId = 'ecus11-700';
 
+/// Request header of the tyre pressure ECU. It only answers once it has not
+/// been addressed for about 100 s, and every access restarts that pause, so
+/// only the recording plan's own tyre reads may address it.
+const String tyreRequestHeader = '70B';
+
 /// 11-bit manufacturer-ECU request ids: 0x700-0x7EF, excluding the
-/// legislative functional broadcast 0x7DF (mode 01/OBDonUDS, not here) and
-/// [phantomEcu11RequestId].
+/// legislative functional broadcast 0x7DF (mode 01/OBDonUDS, not here),
+/// [phantomEcu11RequestId] and the tyre ECU ([tyreRequestHeader]).
 final List<int> ecu11RequestIds = [
   for (var request = 0x700; request < 0x7F0; request++)
-    if (request != 0x7DF && request != phantomEcu11RequestId) request,
+    if (request != 0x7DF &&
+        request != phantomEcu11RequestId &&
+        request != int.parse(tyreRequestHeader, radix: 16))
+      request,
 ];
 
 /// Identification DIDs read for every newly found ECU, in scan order --

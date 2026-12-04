@@ -81,6 +81,34 @@ void main() {
       },
     );
 
+    test('11-bit sweep never probes the tyre ECU header', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState();
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+      );
+      executor.respond = (step) => ProbeResult(
+        signalId: step.signalId,
+        status: const ProbeNoData(),
+        at: now,
+      );
+
+      await engine.runEcu11Inventory();
+
+      expect(
+        executor.submittedSteps.map((s) => moduleIdOf(s.signalId)),
+        isNot(contains('ecu11-70B')),
+      );
+      expect(
+        state.ecus.values.map((ecu) => ecu.requestHeader),
+        isNot(contains('70B')),
+      );
+
+      engine.dispose();
+    });
+
     test('11-bit sweep never probes the phantom 0x700 header', () async {
       final executor = FakeExecutor();
       final state = DiscoveryState();

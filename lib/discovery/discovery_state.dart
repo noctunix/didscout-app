@@ -389,7 +389,9 @@ class DiscoveryState {
       ecus: _mergeByRequestHeader({
         for (final MapEntry(:key, :value)
             in (json['ecus'] as Map<dynamic, dynamic>? ?? {}).entries)
-          if (key != phantomEcu11EcuId)
+          if (key != phantomEcu11EcuId &&
+              (value as Map<String, dynamic>)['requestHeader'] !=
+                  tyreRequestHeader)
             key as String: EcuInfo.fromJson(value as Map<String, dynamic>),
       }),
       inventoryStagesDone: {

@@ -200,6 +200,25 @@ void main() {
       expect(loaded.inventoryStagesDone, {'ecus11'});
     });
 
+    test('a persisted tyre ECU is dropped on load', () {
+      final state = DiscoveryState.fromJson({
+        'ecus': {
+          'tyres': {
+            'requestHeader': '70B',
+            'responseHeader': '775',
+            'protocol': 6,
+          },
+          'gateway': {
+            'requestHeader': '710',
+            'responseHeader': '77A',
+            'protocol': 6,
+          },
+        },
+      });
+
+      expect(state.ecus.keys, ['gateway']);
+    });
+
     test('a stage marked done without a swept entry is un-marked on load, '
         'one with an entry stays done', () {
       final state = DiscoveryState.fromJson({

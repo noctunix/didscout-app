@@ -38,6 +38,12 @@ void main() {
       }
     });
 
+    test('never addresses the tyre ECU', () {
+      for (final probe in testplanProbes()) {
+        expect(probe.requestHeader, isNot('70B'), reason: probe.signalId);
+      }
+    });
+
     test('reads every fault memory exactly once, on a distinct header', () {
       final faultMemory = [
         for (final probe in testplanProbes())

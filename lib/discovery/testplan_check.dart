@@ -200,13 +200,6 @@ const List<(String, String)> _gatewayCommands = [
   ('222AB8', 'Stored energy (cross-check against the known read)'),
 ];
 
-const List<(String, String)> _tyreCommands = [
-  ('2218A0', 'Candidate tyre pressure DID, front left (hypothesis)'),
-  ('2218A1', 'Candidate tyre pressure DID, front right (hypothesis)'),
-  ('2218A2', 'Candidate tyre pressure DID, rear left (hypothesis)'),
-  ('2218A3', 'Candidate tyre pressure DID, rear right (hypothesis)'),
-];
-
 List<TestplanProbe> _hypothesesProbes() => [
   for (final (command, description) in _gatewayCommands)
     TestplanProbe(
@@ -214,17 +207,6 @@ List<TestplanProbe> _hypothesesProbes() => [
       moduleId: 'testplanGateway',
       requestHeader: '710',
       responseHeader: '77A',
-      protocol: 6,
-      command: command,
-      description: description,
-      countsTowardSurvey: true,
-    ),
-  for (final (command, description) in _tyreCommands)
-    TestplanProbe(
-      group: TestplanGroup.hypotheses,
-      moduleId: 'testplanTyres',
-      requestHeader: '70B',
-      responseHeader: '775',
       protocol: 6,
       command: command,
       description: description,

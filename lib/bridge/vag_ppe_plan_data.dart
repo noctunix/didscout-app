@@ -52,17 +52,6 @@ const vagPpeModules = <VagPpeModuleSpec>[
     VagPpeDidSpec('2AF6', 180000),
     VagPpeDidSpec('2AF8', 180000),
   ]),
-  VagPpeModuleSpec('tyres', '70B', '775', '6', [
-    VagPpeDidSpec('18A0', 30000),
-    VagPpeDidSpec('18A1', 30000),
-    VagPpeDidSpec('18A2', 30000),
-    VagPpeDidSpec('18A3', 30000),
-    VagPpeDidSpec('18A4', 180000),
-    VagPpeDidSpec('18A6', 180000),
-    VagPpeDidSpec('18A7', 180000),
-    VagPpeDidSpec('18A8', 180000),
-    VagPpeDidSpec('18A9', 180000),
-  ]),
   VagPpeModuleSpec('hcp1', '18DA0FF1', '18DAF10F', '7', [
     VagPpeDidSpec('0102', 180000),
     VagPpeDidSpec('010D', 180000),
