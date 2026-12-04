@@ -186,13 +186,12 @@ const int _bmsReadDeadlineExtraMs = 10000;
 /// stay below 15 kB. 24 KiB leaves room for a stray LF and spaces.
 const int _maxResponseBytes = 24 * 1024;
 
-/// How often [_bmsModuleId]'s DIDs `06C7`/`06C8` and the state-of-charge
-/// candidates `0319`/`0340` are read -- fixed steps for curve-fitting
-/// while charging, not decoded for a live tile.
+/// How often [_bmsModuleId]'s DIDs `06C7`/`06C8` are read -- fixed steps
+/// for curve-fitting while charging, not decoded for a live tile.
 const int _bmsExtraDidIntervalMs = 30000;
 
 /// [_bmsModuleId] DIDs read as fixed steps every [_bmsExtraDidIntervalMs].
-const List<String> _bmsExtraDids = ['06C7', '06C8', '0319', '0340'];
+const List<String> _bmsExtraDids = ['06C7', '06C8'];
 
 /// A live value counts for this many of its step's planned intervals after
 /// it was received, the same rule as [AppSettings.speedFreshnessWindow]:
@@ -286,6 +285,18 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
   'vag29-7B_221e10': _LiveSignalSpec(
     _bmsModuleId,
     '221E10',
+    _bmsResponseHeader,
+    30000,
+  ),
+  'vag29-7B_220319': _LiveSignalSpec(
+    _bmsModuleId,
+    '220319',
+    _bmsResponseHeader,
+    30000,
+  ),
+  'vag29-7B_220340': _LiveSignalSpec(
+    _bmsModuleId,
+    '220340',
     _bmsResponseHeader,
     30000,
   ),
@@ -833,6 +844,7 @@ class RecordingController extends ChangeNotifier {
     num? prefill,
     PrefillOrigin? prefillOrigin,
     num? liveValue,
+    SocSource? liveSource,
   }) {
     markers.addReading(
       quantity: quantity,
@@ -843,6 +855,7 @@ class RecordingController extends ChangeNotifier {
       prefill: prefill,
       prefillOrigin: prefillOrigin,
       liveValue: liveValue,
+      liveSource: liveSource,
       speedKmh: _liveInfo.speedKmh,
     );
     unawaited(_appendLatestMarker());
@@ -2005,6 +2018,8 @@ class RecordingController extends ChangeNotifier {
       int? storedEnergyWh;
       double? batteryTempC;
       double? chargePowerKw;
+      int? socBms0319Percent;
+      int? socBms0340Percent;
       DateTime? newSpeedReadAt;
       for (final exchange in state.exchanges) {
         if (exchange.transport != ObdTransportStatusMessage.ok ||
@@ -2043,6 +2058,12 @@ class RecordingController extends ChangeNotifier {
             chargePowerKw = decodeChargePowerKw(payload);
           case 'vag29-7B_221e10':
             batteryTempC = decodeBatteryTempC(payload);
+          case 'vag29-7B_220319':
+            final soc = decodeBmsSocPercent0319(payload);
+            socBms0319Percent = soc == null ? null : displaySocPercent(soc);
+          case 'vag29-7B_220340':
+            final soc = decodeBmsSocPercent0340(payload);
+            socBms0340Percent = soc == null ? null : displaySocPercent(soc);
         }
       }
       _liveInfo = LiveVehicleInfo(
@@ -2053,6 +2074,8 @@ class RecordingController extends ChangeNotifier {
         storedEnergyWh: storedEnergyWh,
         batteryTempC: batteryTempC,
         chargePowerKw: chargePowerKw,
+        socBms0319Percent: socBms0319Percent,
+        socBms0340Percent: socBms0340Percent,
         tyreValues: {
           for (final MapEntry(:key, :value) in _tyreHeld.entries)
             if (now.difference(value.at) <= _tyresFreshness) key: value.value,

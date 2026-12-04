@@ -44,6 +44,10 @@ class _FakeNativeObdApi extends NativeObdApi {
   /// Same as [outsideTempResponse], for the `220311` (charging power) step.
   String? chargePowerResponse;
 
+  /// Same as [outsideTempResponse], for the `220319` (battery management
+  /// state of charge) step.
+  String? bmsSocResponse;
+
   @override
   Future<void> configure(ObdBridgeConfigMessage config) async {}
 
@@ -118,6 +122,13 @@ class _FakeNativeObdApi extends NativeObdApi {
               signalId: 'module6_220311',
               transport: ObdTransportStatusMessage.ok,
               rawResponseText: chargePowerResponse,
+              receivedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+            ),
+          if (bmsSocResponse != null)
+            ObdSignalExchangeMessage(
+              signalId: 'vag29-7B_220319',
+              transport: ObdTransportStatusMessage.ok,
+              rawResponseText: bmsSocResponse,
               receivedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
             ),
         ],
@@ -943,6 +954,43 @@ void main() {
       expect(marker.prefill, 71);
       expect(marker.prefillOrigin, PrefillOrigin.live);
       expect(marker.liveValue, 71);
+      expect(marker.liveSource, SocSource.fit);
+
+      await controller.stop();
+    });
+
+    testWidgets('the SoC prefill is the battery management value rounded up, '
+        'recorded with its source; the energy fit is not used', (tester) async {
+      // 0319 raw 0x0636 = 1590 -> 59.44 %, shown as 60 %.
+      final controller = _fakeController(
+        fakeNative: _FakeNativeObdApi()
+          ..storedEnergyResponse = '77A07622AB80000098B'
+          ..bmsSocResponse = [
+            '17FE007B',
+            '05',
+            '62',
+            '03',
+            '19',
+            '06',
+            '36',
+          ].join(' '),
+        tickInterval: const Duration(milliseconds: 1),
+      );
+      await startAndPoll(tester, controller);
+
+      await openTile(tester, 'State of charge');
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '60',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Matches display'));
+      await tester.pumpAndSettle();
+
+      final marker = controller.markers.markers.single as ReadingMarker;
+      expect(marker.value, 60);
+      expect(marker.liveValue, 60);
+      expect(marker.liveSource, SocSource.bms0319);
+      expect(marker.toJson()['live_source'], '0319');
 
       await controller.stop();
     });

@@ -151,11 +151,17 @@ class _RecordingPageState extends State<RecordingPage> {
   String _prefillContext({
     required ReadingQuantity quantity,
     required num? liveValue,
+    required SocSource? liveSource,
     required num? batteryTempC,
     required ReadingMarker? lastEntry,
     required DateTime now,
   }) {
     final storedEnergyWh = _controller.liveInfo.storedEnergyWh;
+    if (liveValue != null &&
+        (liveSource == SocSource.bms0319 || liveSource == SocSource.bms0340)) {
+      return 'Battery management reads ${formatReadingValue(liveValue)} % '
+          '(DID ${liveSource!.wireName}, rounded up as the display does)';
+    }
     if (liveValue != null &&
         quantity == ReadingQuantity.soc &&
         storedEnergyWh != null) {
@@ -183,6 +189,9 @@ class _RecordingPageState extends State<RecordingPage> {
       _controller.liveInfo,
       batteryTempC,
     );
+    final liveSource = quantity == ReadingQuantity.soc
+        ? _controller.liveInfo.liveSoc(batteryTempC: batteryTempC)?.source
+        : null;
     final lastEntry = _lastReadings[quantity];
     final (num? prefill, PrefillOrigin? prefillOrigin) = liveValue != null
         ? (liveValue, PrefillOrigin.live)
@@ -196,6 +205,7 @@ class _RecordingPageState extends State<RecordingPage> {
       contextLine: _prefillContext(
         quantity: quantity,
         liveValue: liveValue,
+        liveSource: liveSource,
         batteryTempC: batteryTempC,
         lastEntry: lastEntry,
         now: readAt,
@@ -211,6 +221,7 @@ class _RecordingPageState extends State<RecordingPage> {
       prefill: prefill,
       prefillOrigin: prefillOrigin,
       liveValue: liveValue,
+      liveSource: liveSource,
     );
   }
 
@@ -405,7 +416,7 @@ num? _liveValueFor(
   ReadingQuantity.outsideTemp => info.outsideTempC,
   ReadingQuantity.range => info.rangeKm,
   ReadingQuantity.odometer => info.odometerKm,
-  ReadingQuantity.soc => info.socEstimatePercent(batteryTempC: batteryTempC),
+  ReadingQuantity.soc => info.liveSoc(batteryTempC: batteryTempC)?.percent,
   // Rounded to whole units, as the vehicle's displays show them.
   ReadingQuantity.batteryTemp => info.batteryTempC?.round(),
   ReadingQuantity.chargePower => info.chargePowerKw?.round(),

@@ -806,6 +806,108 @@ void main() {
     });
   });
 
+  group('battery management state of charge', () {
+    final now = DateTime.utc(2026, 1, 1, 12);
+
+    ObdSignalExchangeMessage bmsExchange(
+      String signalId,
+      String raw,
+      Duration age,
+    ) => ObdSignalExchangeMessage(
+      signalId: signalId,
+      transport: ObdTransportStatusMessage.ok,
+      rawResponseText: raw,
+      receivedAtEpochMs: now.subtract(age).millisecondsSinceEpoch,
+    );
+
+    String hex(int v) => v.toRadixString(16).padLeft(2, '0').toUpperCase();
+
+    /// The adapter text of a reply carrying [data] from the battery
+    /// management: one single frame, or a first frame plus consecutive ones.
+    String bmsReply(List<int> data) {
+      const header = '17FE007B';
+      if (data.length <= 7) {
+        return [header, hex(data.length), ...data.map(hex)].join(' ');
+      }
+      final lines = [
+        [header, '10', hex(data.length), ...data.take(6).map(hex)].join(' '),
+      ];
+      for (var i = 6, n = 1; i < data.length; i += 7, n++) {
+        final chunk = data.skip(i).take(7);
+        lines.add([header, hex(0x20 + n), ...chunk.map(hex)].join(' '));
+      }
+      return lines.join('\n');
+    }
+
+    /// 0319 raw 1590 (59.44 %) and 0340 raw 590 at byte 18 (59.28 %).
+    ObdSignalExchangeMessage soc0319(Duration age) => bmsExchange(
+      'vag29-7B_220319',
+      bmsReply([0x62, 0x03, 0x19, 1590 >> 8, 1590 & 0xFF]),
+      age,
+    );
+
+    ObdSignalExchangeMessage soc0340(Duration age) => bmsExchange(
+      'vag29-7B_220340',
+      bmsReply([0x62, 0x03, 0x40, ...List.filled(18, 0), 590 >> 8, 590 & 0xFF]),
+      age,
+    );
+
+    Future<void> pollWith(List<ObdSignalExchangeMessage> exchanges) async {
+      fakeNative.liveStateResult = ObdLiveStateMessage(
+        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+        timebaseId: 't1',
+        exchanges: exchanges,
+      );
+      controller = RecordingController(
+        requestRuntimePermissions: (_) async {},
+        bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
+        recordingsDirectory: () async => tempDir,
+        sessionIdFactory: () => 'fixed-session-id',
+        clock: () => now,
+        tickInterval: const Duration(milliseconds: 1),
+        loadSettings: () async => const AppSettings.defaultValues().copyWith(
+          scoutWhileRecording: false,
+        ),
+      );
+      await controller.start();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    test('fresh 0319 and 0340 samples decode to the displayed value', () async {
+      await pollWith([
+        soc0319(const Duration(seconds: 74)),
+        soc0340(const Duration(seconds: 74)),
+      ]);
+
+      expect(controller.liveInfo.socBms0319Percent, 60);
+      expect(controller.liveInfo.socBms0340Percent, 60);
+      expect(controller.liveInfo.liveSoc()?.source, SocSource.bms0319);
+
+      await controller.stop();
+    });
+
+    test('a 0319 sample older than 2.5 steps falls back to 0340', () async {
+      await pollWith([
+        soc0319(const Duration(seconds: 76)),
+        soc0340(const Duration(seconds: 30)),
+      ]);
+
+      expect(controller.liveInfo.socBms0319Percent, isNull);
+      expect(controller.liveInfo.liveSoc()?.percent, 60);
+      expect(controller.liveInfo.liveSoc()?.source, SocSource.bms0340);
+
+      await controller.stop();
+    });
+
+    test('without either sample there is no battery management SoC', () async {
+      await pollWith([]);
+
+      expect(controller.liveInfo.liveSoc(), isNull);
+
+      await controller.stop();
+    });
+  });
+
   group('tyre probe', () {
     final now = DateTime.utc(2026, 1, 1, 12);
 

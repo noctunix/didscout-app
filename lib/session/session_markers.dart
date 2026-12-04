@@ -141,6 +141,7 @@ class ReadingMarker extends SessionMarker {
     this.prefill,
     this.prefillOrigin,
     this.liveValue,
+    this.liveSource,
     this.speedKmh,
   });
 
@@ -166,6 +167,10 @@ class ReadingMarker extends SessionMarker {
   /// The vehicle's own live value for this quantity at read time, if any.
   final num? liveValue;
 
+  /// Which source produced [liveValue], recorded for the state of charge
+  /// only.
+  final SocSource? liveSource;
+
   /// The vehicle's live speed at read time, if any.
   final num? speedKmh;
 
@@ -184,6 +189,7 @@ class ReadingMarker extends SessionMarker {
     'prefill': prefill,
     'prefill_origin': prefillOrigin?.name,
     'live_value': liveValue,
+    'live_source': liveSource?.wireName,
     'speed_kmh': speedKmh,
   };
 }
@@ -274,6 +280,7 @@ class SessionMarkerLog extends ChangeNotifier {
     num? prefill,
     PrefillOrigin? prefillOrigin,
     num? liveValue,
+    SocSource? liveSource,
     num? speedKmh,
   }) {
     _markers.add(
@@ -287,6 +294,7 @@ class SessionMarkerLog extends ChangeNotifier {
         prefill: prefill,
         prefillOrigin: prefillOrigin,
         liveValue: liveValue,
+        liveSource: liveSource,
         speedKmh: speedKmh,
       ),
     );

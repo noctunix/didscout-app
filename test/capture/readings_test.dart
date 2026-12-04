@@ -160,6 +160,71 @@ void main() {
     });
   });
 
+  group('battery management state of charge', () {
+    Uint8List word(int raw, {int at = 0, int length = 2}) {
+      final bytes = Uint8List(length);
+      bytes[at] = raw >> 8;
+      bytes[at + 1] = raw & 0xFF;
+      return bytes;
+    }
+
+    test('0319 is uint16 at byte 0, times 0.050497 minus 20.855', () {
+      // 1593 * 0.050497 - 20.855 = 59.587; 1228 -> 41.155.
+      expect(decodeBmsSocPercent0319(word(1593)), closeTo(59.587, 1e-3));
+      expect(decodeBmsSocPercent0319(word(1228)), closeTo(41.155, 1e-3));
+      expect(decodeBmsSocPercent0319(Uint8List(1)), isNull);
+    });
+
+    test('0340 is uint16 at byte 18, times 0.10778 minus 4.307', () {
+      // 593 * 0.10778 - 4.307 = 59.607.
+      expect(
+        decodeBmsSocPercent0340(word(593, at: 18, length: 20)),
+        closeTo(59.607, 1e-3),
+      );
+      expect(decodeBmsSocPercent0340(Uint8List(19)), isNull);
+    });
+
+    test('the display shows the value rounded up, within 0-100', () {
+      expect(displaySocPercent(59.61), 60);
+      expect(displaySocPercent(41.11), 42);
+      expect(displaySocPercent(42.0), 42);
+      expect(displaySocPercent(-20.855), 0);
+      expect(displaySocPercent(100.4), 100);
+      expect(displaySocPercent(231.6), 100);
+    });
+
+    test('liveSoc prefers 0319, then 0340, then the fit', () {
+      const energy = 37310;
+      expect(
+        const LiveVehicleInfo(
+          socBms0319Percent: 60,
+          socBms0340Percent: 61,
+          storedEnergyWh: energy,
+        ).liveSoc(),
+        (percent: 60, source: SocSource.bms0319),
+      );
+      expect(
+        const LiveVehicleInfo(
+          socBms0340Percent: 61,
+          storedEnergyWh: energy,
+        ).liveSoc(),
+        (percent: 61, source: SocSource.bms0340),
+      );
+      expect(const LiveVehicleInfo(storedEnergyWh: energy).liveSoc(), (
+        percent: 45,
+        source: SocSource.fit,
+      ));
+      expect(LiveVehicleInfo.empty.liveSoc(), isNull);
+    });
+
+    test('the marker spellings are 0319, 0340 and fit', () {
+      expect(
+        [for (final s in SocSource.values) s.wireName],
+        ['0319', '0340', 'fit'],
+      );
+    });
+  });
+
   test('wireName matches the fixed sidecar spelling', () {
     expect(ReadingQuantity.soc.wireName, 'soc');
     expect(ReadingQuantity.batteryTemp.wireName, 'battery_temp');

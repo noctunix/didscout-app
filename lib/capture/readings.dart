@@ -146,6 +146,23 @@ enum ReadingSource { typed, stepped, confirmed }
 /// value, or the owner's last entry for the same quantity.
 enum PrefillOrigin { live, entry }
 
+/// Which source a live state-of-charge value came from.
+enum SocSource {
+  /// Battery management DID `0319`.
+  bms0319('0319'),
+
+  /// Battery management DID `0340`, noisier than `0319`.
+  bms0340('0340'),
+
+  /// [estimateSocPercent], the fit on stored energy and temperature.
+  fit('fit');
+
+  const SocSource(this.wireName);
+
+  /// The value written to a reading marker's `live_source`.
+  final String wireName;
+}
+
 /// The vehicle's own live values, decoded from the bridge's live-state
 /// query. A field is null when its signal hasn't answered yet, or when no
 /// live source is available at all (e.g. no live-state API, or not
@@ -160,6 +177,8 @@ class LiveVehicleInfo {
     this.storedEnergyWh,
     this.batteryTempC,
     this.chargePowerKw,
+    this.socBms0319Percent,
+    this.socBms0340Percent,
     this.tyreValues = const {},
   });
 
@@ -173,6 +192,12 @@ class LiveVehicleInfo {
   final double? batteryTempC;
   final double? chargePowerKw;
 
+  /// The state of charge as the display shows it, from [SocSource.bms0319]
+  /// and [SocSource.bms0340] (see [displaySocPercent]); null while that DID
+  /// has no fresh sample.
+  final int? socBms0319Percent;
+  final int? socBms0340Percent;
+
   /// The per-wheel tyre pressures (bar) and temperatures (°C) that
   /// currently hold a valid value; a wheel without one is absent.
   final Map<ReadingQuantity, num> tyreValues;
@@ -182,6 +207,21 @@ class LiveVehicleInfo {
   int? socEstimatePercent({num? batteryTempC}) => storedEnergyWh == null
       ? null
       : estimateSocPercent(storedEnergyWh!, batteryTempC: batteryTempC);
+
+  /// The best live state of charge and where it came from: `0319`, else
+  /// `0340`, else [socEstimatePercent]; null when none is available.
+  ({int percent, SocSource source})? liveSoc({num? batteryTempC}) {
+    if (socBms0319Percent case final percent?) {
+      return (percent: percent, source: SocSource.bms0319);
+    }
+    if (socBms0340Percent case final percent?) {
+      return (percent: percent, source: SocSource.bms0340);
+    }
+    if (socEstimatePercent(batteryTempC: batteryTempC) case final percent?) {
+      return (percent: percent, source: SocSource.fit);
+    }
+    return null;
+  }
 }
 
 /// Decodes a `22F40D` (speed) positive payload: byte 0, km/h.
@@ -249,6 +289,26 @@ double? decodeChargePowerKw(Uint8List payload) {
   }
   return (pressureBar: payload[5] / 40, tempC: payload[6] - 40);
 }
+
+/// Decodes a `220319` (battery management `17FC007B`) positive payload to
+/// the state of charge in percent: uint16 big-endian at byte 0, times
+/// 0.050497 minus 20.855. Not yet rounded, see [displaySocPercent].
+double? decodeBmsSocPercent0319(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return ((payload[0] << 8) | payload[1]) * 0.050497 - 20.855;
+}
+
+/// Decodes a `220340` (battery management `17FC007B`) positive payload to
+/// the state of charge in percent: uint16 big-endian at byte 18, times
+/// 0.10778 minus 4.307. Noisier than [decodeBmsSocPercent0319].
+double? decodeBmsSocPercent0340(Uint8List payload) {
+  if (payload.length < 20) return null;
+  return ((payload[18] << 8) | payload[19]) * 0.10778 - 4.307;
+}
+
+/// The state of charge the vehicle displays for the battery management's
+/// exact [percent]: rounded up, clamped to 0-100.
+int displaySocPercent(double percent) => percent.ceil().clamp(0, 100);
 
 /// Estimates the state of charge the vehicle displays from
 /// [storedEnergyWh] (`222AB8`) and returns it in percent, clamped to 0-100.

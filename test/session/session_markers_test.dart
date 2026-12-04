@@ -284,6 +284,7 @@ void main() {
         prefill: 10,
         prefillOrigin: PrefillOrigin.entry,
         liveValue: 12,
+        liveSource: SocSource.bms0319,
         speedKmh: 0,
       );
       expect(marker.toJson(), {
@@ -297,6 +298,7 @@ void main() {
         'prefill': 10,
         'prefill_origin': 'entry',
         'live_value': 12,
+        'live_source': '0319',
         'speed_kmh': 0,
       });
     });
@@ -321,6 +323,7 @@ void main() {
         'prefill': null,
         'prefill_origin': null,
         'live_value': null,
+        'live_source': null,
         'speed_kmh': null,
       });
     });
