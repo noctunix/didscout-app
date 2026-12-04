@@ -32,6 +32,31 @@ void main() {
     expect(exempt, {'tyres'});
   });
 
+  test('only the fixed core steps are priority steps', () {
+    final prioritised = {
+      for (final s in plan.steps)
+        if (s.priority) s.signalId,
+    };
+    expect(prioritised, {
+      'module7_22f40d',
+      'module6_222ab8',
+      'module6_222ab6',
+      'module8_22f4a6',
+      'module7_22f446',
+      'module6_220311',
+      'vag29-7B_221e10',
+      'vag29-7B_220319',
+      'vag29-7B_220340',
+      'tyres_2218a0',
+      'vag29-7B_2206c7',
+      'vag29-7B_2206c8',
+      'module6_222af7',
+      'module7_22f449',
+      'module7_22f442',
+    });
+    expect(plan.steps.where((s) => !s.priority), isNotEmpty);
+  });
+
   test('the tyre module has exactly one recurring step, every 120 s', () {
     final steps = plan.steps.where((s) => s.moduleId == 'tyres').toList();
     expect([for (final s in steps) s.command], ['2218A0']);

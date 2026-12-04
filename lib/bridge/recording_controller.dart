@@ -2363,6 +2363,7 @@ class RecordingController extends ChangeNotifier {
           command: spec.command,
           responseHeader: spec.responseHeader,
           intervalMs: spec.plannedIntervalMs(settings),
+          priority: true,
         ),
       for (final did in _bmsExtraDids)
         ObdStepMessage(
@@ -2371,6 +2372,7 @@ class RecordingController extends ChangeNotifier {
           command: '22$did',
           responseHeader: _bmsResponseHeader,
           intervalMs: _bmsExtraDidIntervalMs,
+          priority: true,
         ),
       ObdStepMessage(
         signalId: signalIdFor('module6', '222AF7'),
@@ -2378,6 +2380,7 @@ class RecordingController extends ChangeNotifier {
         command: '222AF7',
         responseHeader: _module6ResponseHeader,
         intervalMs: _battery12vIntervalMs,
+        priority: true,
       ),
       if (recordKnown) ...[
         ObdStepMessage(
@@ -2386,6 +2389,7 @@ class RecordingController extends ChangeNotifier {
           command: '22F449',
           responseHeader: _module7ResponseHeader,
           intervalMs: 5000,
+          priority: true,
         ),
         ObdStepMessage(
           signalId: 'module7_22f442',
@@ -2393,6 +2397,7 @@ class RecordingController extends ChangeNotifier {
           command: '22F442',
           responseHeader: _module7ResponseHeader,
           intervalMs: 60000,
+          priority: true,
         ),
       ],
     ];
