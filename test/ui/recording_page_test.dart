@@ -978,6 +978,14 @@ void main() {
       );
       await startAndPoll(tester, controller);
 
+      expect(find.text('60 %'), findsOneWidget);
+      expect(find.text('≈ 60 %'), findsNothing);
+      expect(find.text('Estimate'), findsNothing);
+      expect(
+        labelled(tester, 'State of charge, 60 percent, from the vehicle'),
+        isTrue,
+      );
+
       await openTile(tester, 'State of charge');
       expect(
         tester.widget<TextField>(find.byType(TextField)).controller!.text,

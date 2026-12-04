@@ -41,11 +41,16 @@ class ReadingTiles extends StatelessWidget {
     required this.due,
     required this.now,
     required this.onTap,
+    this.socMeasured = false,
   });
 
   /// The vehicle's own live value per quantity, where it has one; the
-  /// state of charge one is an estimate.
+  /// state of charge one is an estimate unless [socMeasured].
   final Map<ReadingQuantity, num> liveValues;
+
+  /// Whether the live state of charge is read from the battery management
+  /// rather than estimated.
+  final bool socMeasured;
 
   /// Each quantity's most recent reading.
   final Map<ReadingQuantity, ReadingMarker> lastEntries;
@@ -65,6 +70,7 @@ class ReadingTiles extends StatelessWidget {
   Widget _tile(ReadingQuantity quantity) => _ReadingTile(
     quantity: quantity,
     liveValue: liveValues[quantity],
+    socMeasured: socMeasured,
     lastEntry: lastEntries[quantity],
     phase: phase,
     due: due.contains(quantity),
@@ -131,6 +137,7 @@ class _ReadingTile extends StatelessWidget {
   const _ReadingTile({
     required this.quantity,
     required this.liveValue,
+    required this.socMeasured,
     required this.lastEntry,
     required this.phase,
     required this.due,
@@ -140,6 +147,7 @@ class _ReadingTile extends StatelessWidget {
 
   final ReadingQuantity quantity;
   final num? liveValue;
+  final bool socMeasured;
   final ReadingMarker? lastEntry;
   final MarkerPhase? phase;
   final bool due;
@@ -156,7 +164,7 @@ class _ReadingTile extends StatelessWidget {
 
   _TileContent _live(num value) {
     final number = _number(value);
-    return quantity == ReadingQuantity.soc
+    return quantity == ReadingQuantity.soc && !socMeasured
         ? (
             number: '≈ $number',
             unit: quantity.unit,

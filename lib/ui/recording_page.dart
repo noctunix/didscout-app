@@ -345,6 +345,11 @@ class _RecordingPageState extends State<RecordingPage> {
                 ),
                 const SizedBox(height: 8),
                 ReadingTiles(
+                  socMeasured:
+                      _controller.liveInfo
+                          .liveSoc(batteryTempC: batteryTempC)
+                          ?.source !=
+                      SocSource.fit,
                   liveValues: {
                     for (final quantity in ReadingQuantity.values)
                       quantity: ?_liveValueFor(
