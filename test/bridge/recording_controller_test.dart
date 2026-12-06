@@ -912,12 +912,18 @@ void main() {
     final now = DateTime.utc(2026, 1, 1, 12);
 
     /// Reply to `2218A<index>`: after the DID come four filler bytes, the
-    /// wheel id, the pressure (98 = 2.45 bar) and the temperature (63 = 23 C).
-    String tyreReply(int index, {int pressure = 98, int temp = 63}) {
+    /// wheel id (by default the one matching the slot), the pressure
+    /// (98 = 2.45 bar) and the temperature (63 = 23 C).
+    String tyreReply(
+      int index, {
+      int? wheel,
+      int pressure = 98,
+      int temp = 63,
+    }) {
       String hex(int v) => v.toRadixString(16).padLeft(2, '0').toUpperCase();
       return [
         '775 10 0A 62 18 ${hex(0xA0 + index)} 01 02 03',
-        '775 21 04 ${hex(0x20 + index)} ${hex(pressure)} ${hex(temp)}',
+        '775 21 04 ${hex(wheel ?? 0x20 + index)} ${hex(pressure)} ${hex(temp)}',
       ].join('\n');
     }
 
@@ -954,7 +960,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 30));
     }
 
-    test('an answered probe queues the other three wheels once, on the '
+    test('an answered probe queues the other three slots once, on the '
         'tyre module, and shows its own wheel', () async {
       await startWithProbe(probe(tyreReply(0)));
 
@@ -988,6 +994,20 @@ void main() {
 
       await controller.stop();
     });
+
+    test(
+      'a slot shows the wheel its reply names, not its slot position',
+      () async {
+        await startWithProbe(probe(tyreReply(0, wheel: 0x22, temp: 54)));
+
+        expect(controller.liveInfo.tyreValues, {
+          ReadingQuantity.tyrePressureRl: 2.45,
+          ReadingQuantity.tyreTempRl: 14,
+        });
+
+        await controller.stop();
+      },
+    );
 
     test('a NO DATA probe queues nothing', () async {
       await startWithProbe(probe('NO DATA'));

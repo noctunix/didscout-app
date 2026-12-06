@@ -123,54 +123,24 @@ const String _tyresResponseHeader = '775';
 const int _tyresProbeIntervalMs = 120000;
 const Duration _tyresFreshness = Duration(minutes: 5);
 const String _tyresProbeSignalId = 'tyres_2218a0';
+const String _tyresProbeCommand = '2218A0';
 
-/// The other wheels' reads queued once the probe answered, by signal id.
+/// The other sensor slots' reads queued once the probe answered, by signal
+/// id.
 const Map<String, String> _tyresFollowUps = {
   'tyres_2218a1': '2218A1',
   'tyres_2218a2': '2218A2',
   'tyres_2218a3': '2218A3',
 };
 
+/// Every tyre read's command by signal id.
+const Map<String, String> _tyresCommands = {
+  _tyresProbeSignalId: _tyresProbeCommand,
+  ..._tyresFollowUps,
+};
+
 /// A probe answer older than this no longer says the ECU is awake.
 const Duration _tyresProbeAwakeWindow = Duration(seconds: 10);
-
-/// Wheel id byte (front left, front right, rear left, rear right) the
-/// tyre DID with the same index answers with.
-const Map<
-  String,
-  ({
-    String command,
-    int wheelId,
-    ReadingQuantity pressure,
-    ReadingQuantity temp,
-  })
->
-_tyreWheels = {
-  'tyres_2218a0': (
-    command: '2218A0',
-    wheelId: 0x20,
-    pressure: ReadingQuantity.tyrePressureFl,
-    temp: ReadingQuantity.tyreTempFl,
-  ),
-  'tyres_2218a1': (
-    command: '2218A1',
-    wheelId: 0x21,
-    pressure: ReadingQuantity.tyrePressureFr,
-    temp: ReadingQuantity.tyreTempFr,
-  ),
-  'tyres_2218a2': (
-    command: '2218A2',
-    wheelId: 0x22,
-    pressure: ReadingQuantity.tyrePressureRl,
-    temp: ReadingQuantity.tyreTempRl,
-  ),
-  'tyres_2218a3': (
-    command: '2218A3',
-    wheelId: 0x23,
-    pressure: ReadingQuantity.tyrePressureRr,
-    temp: ReadingQuantity.tyreTempRr,
-  ),
-};
 
 /// Added to [AppSettings.readTimeoutMs] for [_bmsModuleId]'s own read
 /// deadline: recordings show this BMS still answering NRC `0x78`
@@ -302,7 +272,7 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
   ),
   _tyresProbeSignalId: _LiveSignalSpec.quiet(
     _tyresModuleId,
-    '2218A0',
+    _tyresProbeCommand,
     _tyresResponseHeader,
     _tyresProbeIntervalMs,
     _tyresFreshness,
@@ -1595,32 +1565,26 @@ class RecordingController extends ChangeNotifier {
   /// Remembers the tyre values [exchange] (a reply to one tyre DID) carries,
   /// for [_tyresFreshness]; anything but a valid reply changes nothing.
   void _holdTyreExchange(ObdSignalExchangeMessage exchange) {
-    final wheel = _tyreWheels[exchange.signalId];
+    final command = _tyresCommands[exchange.signalId];
     final raw = exchange.rawResponseText;
     final receivedAtEpochMs = exchange.receivedAtEpochMs;
-    if (wheel == null ||
+    if (command == null ||
         exchange.transport != ObdTransportStatusMessage.ok ||
         raw == null ||
         receivedAtEpochMs == null) {
       return;
     }
-    final payload = decodePositivePayload(
-      wheel.command,
-      raw,
-      _tyresResponseHeader,
-    );
-    final tyre = payload == null
-        ? null
-        : decodeTyreReading(payload, wheel.wheelId);
+    final payload = decodePositivePayload(command, raw, _tyresResponseHeader);
+    final tyre = payload == null ? null : decodeTyreReading(payload);
     if (tyre == null) return;
     final at = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
-    _tyreHeld[wheel.pressure] = (value: tyre.pressureBar, at: at);
-    _tyreHeld[wheel.temp] = (value: tyre.tempC, at: at);
+    _tyreHeld[tyre.pressure] = (value: tyre.pressureBar, at: at);
+    _tyreHeld[tyre.temp] = (value: tyre.tempC, at: at);
   }
 
   /// Looks for a new answer to the recurring tyre probe and, when the ECU
   /// replied (a valid payload, even one without values: it is awake either
-  /// way), queues the other three wheels' reads right behind it, while the
+  /// way), queues the other three slots' reads right behind it, while the
   /// ECU can still be reached. Polled faster than [_tick]: the window is a
   /// few seconds long. A NO DATA probe queues nothing; the next probe is the
   /// only read the ECU gets.
@@ -1644,7 +1608,7 @@ class RecordingController extends ChangeNotifier {
       final receivedAt = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
       if (_now().difference(receivedAt) > _tyresProbeAwakeWindow ||
           decodePositivePayload(
-                '2218A0',
+                _tyresProbeCommand,
                 exchange.rawResponseText!,
                 _tyresResponseHeader,
               ) ==

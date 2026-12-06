@@ -274,20 +274,50 @@ double? decodeChargePowerKw(Uint8List payload) {
   return (((payload[0] << 8) | payload[1]) - 500) / 10;
 }
 
-/// Decodes a tyre DID (`2218A0`..`2218A3`, `70B`) positive payload for the
-/// wheel whose id byte is [wheelId] (`0x20`..`0x23` for front left, front
-/// right, rear left, rear right): byte 4 is the wheel id, byte 5 / 40 the
-/// pressure in bar and byte 6 - 40 the temperature in °C. Null when the
-/// payload is too short, names another wheel, or carries the module's
-/// no-value marker (pressure byte `0xFF`).
-({double pressureBar, int tempC})? decodeTyreReading(
-  Uint8List payload,
-  int wheelId,
-) {
-  if (payload.length < 7 || payload[4] != wheelId || payload[5] == 0xFF) {
-    return null;
-  }
-  return (pressureBar: payload[5] / 40, tempC: payload[6] - 40);
+const Map<int, ({ReadingQuantity pressure, ReadingQuantity temp})>
+_tyreWheelQuantities = {
+  0x20: (
+    pressure: ReadingQuantity.tyrePressureFl,
+    temp: ReadingQuantity.tyreTempFl,
+  ),
+  0x21: (
+    pressure: ReadingQuantity.tyrePressureFr,
+    temp: ReadingQuantity.tyreTempFr,
+  ),
+  0x22: (
+    pressure: ReadingQuantity.tyrePressureRl,
+    temp: ReadingQuantity.tyreTempRl,
+  ),
+  0x23: (
+    pressure: ReadingQuantity.tyrePressureRr,
+    temp: ReadingQuantity.tyreTempRr,
+  ),
+};
+
+/// Decodes a tyre DID (`2218A0`..`2218A3`, `70B`) positive payload: byte 4
+/// names the wheel (`0x20`..`0x23` for front left, front right, rear left,
+/// rear right), byte 5 / 40 is the pressure in bar and byte 6 - 40 the
+/// temperature in °C. The four DIDs are sensor slots, not wheels: after a
+/// tyre change a slot reports whichever wheel its new sensor sits on.
+/// Returns the wheel's pressure and temperature quantities with their
+/// values, or null when the payload is too short, names no known wheel, or
+/// carries the module's no-value marker (pressure byte `0xFF`).
+({
+  ReadingQuantity pressure,
+  ReadingQuantity temp,
+  double pressureBar,
+  int tempC,
+})?
+decodeTyreReading(Uint8List payload) {
+  if (payload.length < 7 || payload[5] == 0xFF) return null;
+  final wheel = _tyreWheelQuantities[payload[4]];
+  if (wheel == null) return null;
+  return (
+    pressure: wheel.pressure,
+    temp: wheel.temp,
+    pressureBar: payload[5] / 40,
+    tempC: payload[6] - 40,
+  );
 }
 
 /// Decodes a `220319` (battery management `17FC007B`) positive payload to

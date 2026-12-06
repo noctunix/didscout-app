@@ -65,25 +65,47 @@ void main() {
         Uint8List.fromList([0x01, 0x02, 0x03, 0x04, wheel, pressure, temp]);
 
     test('reads pressure in 1/40 bar and temperature with a 40 °C offset', () {
-      final reading = decodeTyreReading(payload(), 0x21)!;
+      final reading = decodeTyreReading(payload())!;
       expect(reading.pressureBar, 2.45);
       expect(reading.tempC, 23);
     });
 
-    test('treats a 0xFF pressure byte as no value', () {
+    test('takes the wheel from the wheel id byte', () {
+      final wheels = [
+        for (final id in [0x20, 0x21, 0x22, 0x23])
+          decodeTyreReading(payload(wheel: id))!,
+      ];
       expect(
-        decodeTyreReading(payload(pressure: 0xFF, temp: 0xA7), 0x21),
-        isNull,
+        [for (final w in wheels) w.pressure],
+        [
+          ReadingQuantity.tyrePressureFl,
+          ReadingQuantity.tyrePressureFr,
+          ReadingQuantity.tyrePressureRl,
+          ReadingQuantity.tyrePressureRr,
+        ],
+      );
+      expect(
+        [for (final w in wheels) w.temp],
+        [
+          ReadingQuantity.tyreTempFl,
+          ReadingQuantity.tyreTempFr,
+          ReadingQuantity.tyreTempRl,
+          ReadingQuantity.tyreTempRr,
+        ],
       );
     });
 
-    test('rejects a payload that names another wheel', () {
-      expect(decodeTyreReading(payload(wheel: 0x22), 0x21), isNull);
+    test('treats a 0xFF pressure byte as no value', () {
+      expect(decodeTyreReading(payload(pressure: 0xFF, temp: 0xA7)), isNull);
+    });
+
+    test('rejects a payload that names no known wheel', () {
+      expect(decodeTyreReading(payload(wheel: 0x24)), isNull);
     });
 
     test('rejects a payload that is too short', () {
       expect(
-        decodeTyreReading(Uint8List.fromList([1, 2, 3, 4, 0x21, 98]), 0x21),
+        decodeTyreReading(Uint8List.fromList([1, 2, 3, 4, 0x21, 98])),
         isNull,
       );
     });
