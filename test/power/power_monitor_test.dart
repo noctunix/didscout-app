@@ -1,7 +1,6 @@
 import 'package:battery_plus/battery_plus.dart';
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/power/power_monitor.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   Future<List<PowerConnection>> collect(List<BatteryState> states) {

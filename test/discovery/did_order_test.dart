@@ -1,6 +1,5 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/discovery/did_order.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('discoveryDidOrder', () {

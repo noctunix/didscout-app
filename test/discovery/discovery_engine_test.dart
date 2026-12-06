@@ -1,12 +1,11 @@
 import 'dart:math';
 
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/discovery/did_order.dart';
 import 'package:didscout_app/discovery/discovery_engine.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/discovery/probe.dart';
 import 'package:didscout_app/discovery/scout_status.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_executor.dart';
 

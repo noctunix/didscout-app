@@ -1,15 +1,14 @@
+import 'package:didscout_app/bridge/bridge_read_executor.dart';
+import 'package:didscout_app/bridge/didscout_policy.dart';
+import 'package:didscout_app/discovery/discovery_engine.dart';
+import 'package:didscout_app/discovery/discovery_state.dart';
+import 'package:didscout_app/discovery/probe.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:obdbridge/obdbridge.dart';
 // `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` --
 // this test needs it anyway, to build a fake in place of the real native
 // channel (same pattern as `recording_controller_test.dart`).
 import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
-
-import 'package:didscout_app/bridge/bridge_read_executor.dart';
-import 'package:didscout_app/bridge/didscout_policy.dart';
-import 'package:didscout_app/discovery/discovery_engine.dart';
-import 'package:didscout_app/discovery/discovery_state.dart';
-import 'package:didscout_app/discovery/probe.dart';
 
 import '../discovery/fake_executor.dart';
 

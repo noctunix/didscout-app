@@ -1,8 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/capture/readings.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('decodeSpeedKmh', () {

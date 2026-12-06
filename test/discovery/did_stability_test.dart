@@ -1,10 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/discovery/did_stability.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 String _hex(String text) => text.codeUnits
     .map((c) => c.toRadixString(16).padLeft(2, '0'))

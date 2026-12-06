@@ -1,12 +1,11 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:obdbridge/obdbridge.dart';
-
 import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/bridge/recording_controller.dart';
 import 'package:didscout_app/bridge/vag_ppe_plan_data.dart';
 import 'package:didscout_app/discovery/did_stability.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/settings/app_settings.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:obdbridge/obdbridge.dart';
 
 void main() {
   final plan = RecordingController.buildPlanForTesting(

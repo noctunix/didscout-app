@@ -2,13 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter_test/flutter_test.dart';
-import 'package:package_info_plus/package_info_plus.dart';
-import 'package:obdbridge/obdbridge.dart';
-// `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
-// test needs it anyway, to build a fake in place of the real native channel.
-import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
-
 import 'package:didscout_app/bridge/connection_status.dart';
 import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/bridge/recording_controller.dart';
@@ -17,6 +10,12 @@ import 'package:didscout_app/capture/readings.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/session/session_markers.dart';
 import 'package:didscout_app/settings/app_settings.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:obdbridge/obdbridge.dart';
+// `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
+// test needs it anyway, to build a fake in place of the real native channel.
+import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
 
 /// Records every call made through it instead of ever reaching a real

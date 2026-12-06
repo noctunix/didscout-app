@@ -1,8 +1,7 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:obdbridge/obdbridge.dart';
-
 import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/discovery/discovery_engine.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:obdbridge/obdbridge.dart';
 
 void main() {
   final policy = DidscoutPolicy();

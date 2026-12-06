@@ -1,10 +1,9 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/capture/recording_summary.dart';
 import 'package:didscout_app/ui/recordings_page.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 RecordingSummary _summary(
   String sessionId, {

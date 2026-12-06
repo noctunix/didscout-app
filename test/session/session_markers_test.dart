@@ -1,7 +1,6 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/capture/readings.dart';
 import 'package:didscout_app/session/session_markers.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('SessionMarkerLog', () {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'power/power_monitor.dart';
 import 'ui/recording_page.dart';

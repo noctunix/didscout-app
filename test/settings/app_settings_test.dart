@@ -1,6 +1,5 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/settings/app_settings.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('AppSettings.defaultValues', () {

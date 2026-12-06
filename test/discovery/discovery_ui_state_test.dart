@@ -1,9 +1,8 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/discovery/discovery_engine.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/discovery/discovery_ui_state.dart';
 import 'package:didscout_app/discovery/probe.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_executor.dart';
 

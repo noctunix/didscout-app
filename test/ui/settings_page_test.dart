@@ -1,11 +1,10 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:obdbridge/obdbridge.dart';
-
 import 'package:didscout_app/settings/app_settings.dart';
 import 'package:didscout_app/settings/settings_repository.dart';
 import 'package:didscout_app/ui/settings_page.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:obdbridge/obdbridge.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _scoutAndRecordKnownLabel = 'Scout and record known signals';
 const _keepSamplingLabel = 'Keep sampling found DIDs';

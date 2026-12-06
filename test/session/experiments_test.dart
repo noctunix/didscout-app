@@ -1,11 +1,10 @@
 import 'dart:typed_data';
 
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/capture/readings.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/session/experiments.dart';
 import 'package:didscout_app/session/session_markers.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 List<String> _ids(List<Experiment> experiments) => [
   for (final experiment in experiments) experiment.id,

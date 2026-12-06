@@ -1,7 +1,6 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/discovery/discovery_plan.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('an ECU with no discovered DIDs contributes nothing', () {

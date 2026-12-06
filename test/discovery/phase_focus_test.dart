@@ -1,7 +1,6 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/discovery/phase_focus.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final now = DateTime.utc(2026, 10, 28, 12, 0);

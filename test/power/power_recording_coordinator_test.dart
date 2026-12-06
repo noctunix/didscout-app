@@ -1,19 +1,18 @@
 import 'dart:io';
 
 import 'package:battery_plus/battery_plus.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:package_info_plus/package_info_plus.dart';
-import 'package:obdbridge/obdbridge.dart';
-// `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
-// test needs it anyway, to build a fake in place of the real native channel.
-import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
-
 import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/bridge/recording_controller.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/power/power_monitor.dart';
 import 'package:didscout_app/power/power_recording_coordinator.dart';
 import 'package:didscout_app/settings/app_settings.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:obdbridge/obdbridge.dart';
+// `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
+// test needs it anyway, to build a fake in place of the real native channel.
+import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../support/wait_for.dart';
 

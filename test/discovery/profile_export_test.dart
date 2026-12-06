@@ -1,7 +1,6 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/discovery/profile_export.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 /// Minimal line-based TOML check -- just enough to confirm the draft is
 /// well-formed and carries the fields the schema requires, without

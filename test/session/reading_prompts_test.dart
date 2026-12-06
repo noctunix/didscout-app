@@ -1,8 +1,7 @@
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/capture/readings.dart';
 import 'package:didscout_app/session/reading_prompts.dart';
 import 'package:didscout_app/session/session_markers.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 final DateTime _now = DateTime.utc(2026, 1, 1, 12);
 

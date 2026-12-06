@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Brand seed color for didscout's Material 3 color schemes.
 const Color didscoutSeedColor = Color(0xFF0099FF);

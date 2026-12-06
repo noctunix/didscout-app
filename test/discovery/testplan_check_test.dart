@@ -1,12 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/discovery/did_order.dart';
 import 'package:didscout_app/discovery/probe.dart';
 import 'package:didscout_app/discovery/testplan_check.dart';
 import 'package:didscout_app/session/session_markers.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_executor.dart';
 

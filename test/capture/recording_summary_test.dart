@@ -1,8 +1,7 @@
 import 'dart:io';
 
-import 'package:flutter_test/flutter_test.dart';
-
 import 'package:didscout_app/capture/recording_summary.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 String _header({required int createdUtcMs}) =>
     '{"format":"didscout-buffer","formatVersion":1,"sessionId":"s1",'
