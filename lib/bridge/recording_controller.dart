@@ -116,7 +116,9 @@ const int _battery12vIntervalMs = 600000;
 /// [_tyresProbeIntervalMs]) and, right after it was answered,
 /// [_tyresFollowUps] may address it: an ECU that answered the probe
 /// stays reachable for a few seconds, one that did not answers nothing more
-/// in that visit.
+/// in that visit. The follow-ups are priority one-shots for that reason;
+/// queued behind the discovery backlog they arrived 9-44 s late and found
+/// the ECU silent again.
 const String _tyresModuleId = 'tyres';
 const String _tyresRequestHeader = '70B';
 const String _tyresResponseHeader = '775';
@@ -1627,6 +1629,7 @@ class RecordingController extends ChangeNotifier {
               command: command,
               responseHeader: _tyresResponseHeader,
               intervalMs: 0,
+              priority: true,
             ),
         ],
       );

@@ -960,8 +960,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 30));
     }
 
-    test('an answered probe queues the other three slots once, on the '
-        'tyre module, and shows its own wheel', () async {
+    test('an answered probe queues the other three slots once, as priority '
+        'one-shots on the tyre module, and shows its own wheel', () async {
       await startWithProbe(probe(tyreReply(0)));
 
       expect(fakeNative.enqueued, hasLength(1));
@@ -976,6 +976,7 @@ void main() {
         [for (final s in steps) s.signalId],
         ['tyres_2218a1', 'tyres_2218a2', 'tyres_2218a3'],
       );
+      expect([for (final s in steps) s.priority], [true, true, true]);
       expect(
         controller.liveInfo.tyreValues[ReadingQuantity.tyrePressureFl],
         2.45,
