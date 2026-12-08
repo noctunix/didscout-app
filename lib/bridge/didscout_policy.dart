@@ -7,7 +7,8 @@ import '../discovery/did_order.dart';
 /// policy). Deliberately narrower than [HardGuard]'s own allow-list:
 ///
 /// - adapter setup/identification commands only, plus `ATST` + two hex
-///   digits (adapter response timeout, in 4 ms units),
+///   digits (adapter response timeout, in 4 ms units) and adaptive timing
+///   off/on (`ATAT0`/`ATAT1`),
 /// - protocol selection restricted to 6 (11-bit CAN) and 7 (29-bit CAN),
 /// - headers restricted to the 11-bit physical range `0x700`-`0x7EF`, the
 ///   29-bit physical pattern `18DAxxF1`/`18DAF1xx`, the 29-bit VW/Audi
@@ -40,6 +41,8 @@ class DidscoutPolicy implements CommandPolicy {
   static const Set<String> _allowedAdapterCommands = {
     // Setup.
     'ATZ', 'ATE0', 'ATE1', 'ATL0', 'ATL1', 'ATS0', 'ATS1', 'ATH0', 'ATH1',
+    // Reply timing: adaptive timing off for one slow module, back on after.
+    'ATAT0', 'ATAT1',
     // Identification.
     'ATI', 'ATRV', 'ATDP', 'ATDPN', 'STI', 'STDI',
     // Flow control, fixed to the exact shape buildModuleSetupCommands emits.

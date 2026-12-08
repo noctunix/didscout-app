@@ -124,6 +124,14 @@ const String _tyresModuleId = 'tyres';
 const String _tyresRequestHeader = '70B';
 const String _tyresResponseHeader = '775';
 const int _tyresProbeIntervalMs = 120000;
+
+/// Adapter timing for the tyre module: adaptive timing off and a reply
+/// timeout of 0x7D x 4 ms = 500 ms. Adaptive timing trims the wait to what
+/// the fast ECUs need, about 140 ms per NO DATA on every module, while the
+/// tyre module takes longer for the first request of a visit than for the
+/// ones right after it. obdbridge restores the init timing for the next
+/// module.
+const List<String> _tyresTiming = ['ATAT0', 'ATST7D'];
 const String _tyresProbeSignalId = 'tyres_2218a0';
 const String _tyresProbeCommand = '2218A0';
 
@@ -1952,11 +1960,14 @@ class RecordingController extends ChangeNotifier {
   static ObdModuleMessage _tyresModule() => ObdModuleMessage(
     moduleId: _tyresModuleId,
     protocol: ObdProtocol.elevenBitCan.wireValue,
-    setup: buildModuleSetupCommands(
-      protocol: ObdProtocol.elevenBitCan,
-      requestHeader: _tyresRequestHeader,
-      responseHeader: _tyresResponseHeader,
-    ),
+    setup: [
+      ...buildModuleSetupCommands(
+        protocol: ObdProtocol.elevenBitCan,
+        requestHeader: _tyresRequestHeader,
+        responseHeader: _tyresResponseHeader,
+      ),
+      ..._tyresTiming,
+    ],
     exemptFromQuietBackoff: true,
   );
 

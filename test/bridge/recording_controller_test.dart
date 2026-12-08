@@ -975,6 +975,10 @@ void main() {
       final (modules, steps) = fakeNative.enqueued.single;
       expect([for (final m in modules) m.moduleId], ['tyres']);
       expect(modules.single.setup, contains('ATSH70B'));
+      expect(modules.single.setup.sublist(modules.single.setup.length - 2), [
+        'ATAT0',
+        'ATST7D',
+      ]);
       expect(
         [for (final s in steps) s.command],
         ['2218A1', '2218A2', '2218A3'],

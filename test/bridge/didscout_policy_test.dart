@@ -49,6 +49,13 @@ void main() {
     );
   });
 
+  test('adaptive timing can be switched off and on, nothing else', () {
+    expect(policy.allows('ATAT0'), isTrue);
+    expect(policy.allows('ATAT1'), isTrue);
+    expect(policy.allows('ATAT2'), isFalse);
+    expect(policy.allows('ATAT'), isFalse);
+  });
+
   group('adapter response timeout (ATST)', () {
     test('ATST plus two hex digits is allowed', () {
       expect(policy.allows('ATST00'), isTrue);
