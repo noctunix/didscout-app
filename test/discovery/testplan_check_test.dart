@@ -344,6 +344,64 @@ void main() {
       expect(results.single.$2.payload, [0xAB]);
     });
 
+    test('faultMemories decodes every answered fault memory probe and names '
+        'its ECU', () async {
+      final executor = FakeExecutor();
+      final probes = [
+        for (final probe in testplanProbes())
+          if (probe.group == TestplanGroup.faultMemory &&
+              [
+                '710',
+                '17FC007B',
+                '18DA04F1',
+                '17FC00B3',
+              ].contains(probe.requestHeader))
+            probe,
+      ];
+      executor.respond = (step) => switch (step.signalId) {
+        final id when id.contains('gateway') => ProbeResult(
+          signalId: id,
+          status: const ProbeOk(),
+          payload: const [0xFF, 0x0A, 0x1B, 0x62, 0x09],
+          at: now,
+        ),
+        final id when id.contains('bms') => ProbeResult(
+          signalId: id,
+          status: const ProbeOk(),
+          payload: const [0xFF, 0x0A, 0x1B],
+          at: now,
+        ),
+        final id when id.contains('module7') => ProbeResult(
+          signalId: id,
+          status: const ProbeNrc(0x12),
+          at: now,
+        ),
+        final id => ProbeResult(
+          signalId: id,
+          status: const ProbeCancelled(),
+          at: now,
+        ),
+      };
+      final check = TestplanCheck(
+        executor: executor,
+        probes: probes,
+        delay: (_) => Future<void>.delayed(Duration.zero),
+      );
+
+      await check.runForPhase(MarkerPhase.drive);
+
+      final memories = {
+        for (final memory in check.faultMemories) memory.ecu: memory,
+      };
+      expect(memories.keys, unorderedEquals(['gateway', 'bms', 'module7']));
+      expect(memories['gateway']!.requestHeader, '710');
+      expect(memories['gateway']!.report!.dtcs.single.code, 'P0A1B-62');
+      expect(memories['bms']!.report, isNull);
+      expect(memories['bms']!.status, 'reply cut off');
+      expect(memories['module7']!.report, isNull);
+      expect(memories['module7']!.status, 'NRC 12');
+    });
+
     test(
       'answeredCount/okCount/lastRunPhase summarize the catalogue',
       () async {

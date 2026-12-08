@@ -14,6 +14,7 @@ import '../power/power_recording_coordinator.dart';
 import '../session/reading_prompts.dart';
 import '../session/session_markers.dart';
 import 'experiment_card.dart';
+import 'fault_memory_page.dart';
 import 'reading_entry_sheet.dart';
 import 'reading_tiles.dart';
 import 'recordings_page.dart';
@@ -116,6 +117,17 @@ class _RecordingPageState extends State<RecordingPage> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (context) => SettingsPage(recordingController: _controller),
+      ),
+    );
+  }
+
+  Future<void> _openFaultMemory() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => FaultMemoryPage(
+          listenable: _controller,
+          memories: () => _controller.faultMemories,
+        ),
       ),
     );
   }
@@ -343,6 +355,14 @@ class _RecordingPageState extends State<RecordingPage> {
                 if (_controller.testplanCheck != null) ...[
                   const SizedBox(height: 16),
                   TestplanCard(check: _controller.testplanCheck!),
+                ],
+                if (_controller.testplanCheck != null ||
+                    _controller.faultMemories.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  FaultMemoryCard(
+                    memories: _controller.faultMemories,
+                    onTap: _openFaultMemory,
+                  ),
                 ],
                 const SizedBox(height: 16),
                 _PhaseButtonGrid(controller: _controller),

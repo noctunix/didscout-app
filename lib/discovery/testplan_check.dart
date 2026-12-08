@@ -11,6 +11,7 @@ import 'dart:async';
 
 import '../bridge/didscout_policy.dart' show DidscoutPolicy;
 import '../bridge/vag_ppe_plan_data.dart' show vagPpeModules;
+import '../capture/fault_memory.dart';
 import '../session/session_markers.dart' show MarkerPhase;
 import 'inventory.dart' show ecu11ReceiveFilter, ecu11ReceiveMask;
 import 'probe.dart';
@@ -228,6 +229,9 @@ const List<(String, String, String)> _extraFaultMemoryEcus = [
   ('vag29-CE', '17FC00CE', '17FE00CE'),
 ];
 
+/// Prefixes the ECU id in a fault memory probe's [TestplanProbe.moduleId].
+const String _faultMemoryModulePrefix = 'testplanDtc-';
+
 TestplanProbe _faultMemoryProbe(
   String ecuId,
   String requestHeader,
@@ -235,7 +239,7 @@ TestplanProbe _faultMemoryProbe(
   int protocol,
 ) => TestplanProbe(
   group: TestplanGroup.faultMemory,
-  moduleId: 'testplanDtc-$ecuId',
+  moduleId: '$_faultMemoryModulePrefix$ecuId',
   requestHeader: requestHeader,
   responseHeader: responseHeader,
   protocol: protocol,
@@ -300,7 +304,10 @@ class TestplanProbeState {
   bool pending = false;
   bool everSubmitted = false;
   ProbeStatus? lastStatus;
-  int? payloadLength;
+
+  /// The last reply's positive payload; null unless that reply was
+  /// positive.
+  List<int>? payload;
 
   /// Whether the vehicle (or the adapter, for a timeout) gave a
   /// conclusive answer -- cancelled/missing never counts, so it stays
@@ -333,7 +340,7 @@ class TestplanProbeState {
   String get statusLabel => switch (outcome) {
     TestplanOutcome.notRun => 'not run yet',
     TestplanOutcome.running => 'running',
-    TestplanOutcome.ok => 'OK (+${payloadLength ?? 0}B)',
+    TestplanOutcome.ok => 'OK (+${payload?.length ?? 0}B)',
     TestplanOutcome.nrc =>
       'NRC ${(lastStatus as ProbeNrc).code.toRadixString(16).toUpperCase().padLeft(2, '0')}',
     TestplanOutcome.noData => 'NO DATA',
@@ -404,6 +411,29 @@ class TestplanCheck {
   int get okCount => states.values
       .where((state) => state.outcome == TestplanOutcome.ok)
       .length;
+
+  /// Every fault memory probe the vehicle answered so far, in catalogue
+  /// order, with its codes decoded.
+  List<EcuFaultMemory> get faultMemories => [
+    for (final state in states.values)
+      if (state.probe.group == TestplanGroup.faultMemory && state.answered)
+        _faultMemoryOf(state),
+  ];
+
+  static EcuFaultMemory _faultMemoryOf(TestplanProbeState state) {
+    final payload = state.payload;
+    final report = state.outcome == TestplanOutcome.ok && payload != null
+        ? decodeFaultMemory(payload)
+        : null;
+    return EcuFaultMemory(
+      ecu: state.probe.moduleId.substring(_faultMemoryModulePrefix.length),
+      requestHeader: state.probe.requestHeader,
+      status: report == null && state.outcome == TestplanOutcome.ok
+          ? 'reply cut off'
+          : state.statusLabel,
+      report: report,
+    );
+  }
 
   /// [states], grouped by [TestplanProbe.group] in catalogue order.
   Map<TestplanGroup, List<TestplanProbeState>> get statesByGroup => {
@@ -517,7 +547,7 @@ class TestplanCheck {
       return null;
     }
     state.lastStatus = result.status;
-    state.payloadLength = result.payload?.length;
+    state.payload = result.payload;
     onResult?.call(state.probe, result);
     return result;
   }

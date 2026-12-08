@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart' as path_provider;
 import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:uuid/uuid.dart';
 
+import '../capture/fault_memory.dart';
 import '../capture/isotp.dart';
 import '../capture/readings.dart';
 import '../discovery/did_stability.dart';
@@ -458,6 +459,12 @@ class RecordingController extends ChangeNotifier {
   /// progress, for the "Testplan check" card -- null under the same
   /// conditions as [discoveryUiState].
   TestplanCheck? get testplanCheck => _testplanCheck;
+
+  /// The fault memories read during the current recording, or, between
+  /// recordings, those of the last one.
+  List<EcuFaultMemory> get faultMemories =>
+      _testplanCheck?.faultMemories ?? _lastFaultMemories;
+  List<EcuFaultMemory> _lastFaultMemories = const [];
 
   /// Signal ids of the last focus sample's reads still unanswered, until
   /// [_focusDeadline] -- their results are claimed from the discovery
@@ -1893,7 +1900,10 @@ class RecordingController extends ChangeNotifier {
     _focusMovedAt.clear();
     _testplanTimer?.cancel();
     _testplanTimer = null;
-    _testplanCheck?.dispose();
+    if (_testplanCheck case final check?) {
+      _lastFaultMemories = check.faultMemories;
+      check.dispose();
+    }
     _testplanCheck = null;
     final engine = _discoveryEngine;
     final discoveryState = _discoveryState;
