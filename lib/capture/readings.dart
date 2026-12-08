@@ -320,6 +320,13 @@ decodeTyreReading(Uint8List payload) {
   );
 }
 
+/// The tyre pressure the vehicle displays for [bar]: cut, not rounded, to
+/// 0.1 bar.
+num displayTyrePressureBar(num bar) =>
+    // The epsilon keeps a value such as 92 / 40 = 2.3, which binary floating
+    // point stores just below 2.3, from being cut to 2.2.
+    ((bar * 10) + 1e-9).floor() / 10;
+
 /// Decodes a `220319` (battery management `17FC007B`) positive payload to
 /// the state of charge in percent: uint16 big-endian at byte 0, times
 /// 0.050497 minus 20.855. Not yet rounded, see [displaySocPercent].

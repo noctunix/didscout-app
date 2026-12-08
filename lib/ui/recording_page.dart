@@ -409,10 +409,6 @@ class _RecordingPageState extends State<RecordingPage> {
 String _groupThousands(int value) =>
     '$value'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => '\u202F');
 
-/// The vehicle shows tyre pressures in steps of 0.1 bar.
-num? _roundedToTenth(num? value) =>
-    value == null ? null : (value * 10).round() / 10;
-
 num? _liveValueFor(
   ReadingQuantity quantity,
   LiveVehicleInfo info,
@@ -428,7 +424,10 @@ num? _liveValueFor(
   ReadingQuantity.tyrePressureFl ||
   ReadingQuantity.tyrePressureFr ||
   ReadingQuantity.tyrePressureRl ||
-  ReadingQuantity.tyrePressureRr => _roundedToTenth(info.tyreValues[quantity]),
+  ReadingQuantity.tyrePressureRr => switch (info.tyreValues[quantity]) {
+    final bar? => displayTyrePressureBar(bar),
+    null => null,
+  },
   ReadingQuantity.tyreTempFl ||
   ReadingQuantity.tyreTempFr ||
   ReadingQuantity.tyreTempRl ||

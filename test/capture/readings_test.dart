@@ -110,6 +110,19 @@ void main() {
     });
   });
 
+  group('displayTyrePressureBar', () {
+    test('cuts to 0.1 bar instead of rounding', () {
+      expect(displayTyrePressureBar(102 / 40), 2.5);
+      expect(displayTyrePressureBar(103 / 40), 2.5);
+      expect(displayTyrePressureBar(94 / 40), 2.3);
+    });
+
+    test('keeps exact tenths that floating point stores just below', () {
+      expect(displayTyrePressureBar(92 / 40), 2.3);
+      expect(displayTyrePressureBar(96 / 40), 2.4);
+    });
+  });
+
   group('decodeBatteryTempC', () {
     test('uint16 big-endian, 1/8 degC, minus 40 degC', () {
       // 0x0204 = 516 -> 516 / 8 - 40 = 24.5 degC.
