@@ -283,6 +283,7 @@ void main() {
         prefill: 10,
         prefillOrigin: PrefillOrigin.entry,
         liveValue: 12,
+        liveReadAt: DateTime.utc(2026, 1, 1, 9, 48),
         liveSource: SocSource.bms0319,
         speedKmh: 0,
       );
@@ -297,6 +298,7 @@ void main() {
         'prefill': 10,
         'prefill_origin': 'entry',
         'live_value': 12,
+        'live_read_at': '2026-01-01T09:48:00.000Z',
         'live_source': '0319',
         'speed_kmh': 0,
       });
@@ -322,6 +324,7 @@ void main() {
         'prefill': null,
         'prefill_origin': null,
         'live_value': null,
+        'live_read_at': null,
         'live_source': null,
         'speed_kmh': null,
       });

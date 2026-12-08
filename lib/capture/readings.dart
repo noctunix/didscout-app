@@ -198,9 +198,11 @@ class LiveVehicleInfo {
   final int? socBms0319Percent;
   final int? socBms0340Percent;
 
-  /// The per-wheel tyre pressures (bar) and temperatures (°C) that
-  /// currently hold a valid value; a wheel without one is absent.
-  final Map<ReadingQuantity, num> tyreValues;
+  /// The per-wheel tyre pressures (bar) and temperatures (°C) last read
+  /// during this recording, each with the time it was received; a wheel
+  /// not yet read is absent. Held however old, as the infotainment keeps
+  /// showing its last values too.
+  final Map<ReadingQuantity, ({num value, DateTime at})> tyreValues;
 
   /// [estimateSocPercent] of [storedEnergyWh] at [batteryTempC] (°C, if
   /// known), or null while [storedEnergyWh] is unknown.

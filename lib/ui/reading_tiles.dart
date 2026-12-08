@@ -36,6 +36,7 @@ class ReadingTiles extends StatelessWidget {
   const ReadingTiles({
     super.key,
     required this.liveValues,
+    this.liveReadAt = const {},
     required this.lastEntries,
     required this.phase,
     required this.due,
@@ -47,6 +48,10 @@ class ReadingTiles extends StatelessWidget {
   /// The vehicle's own live value per quantity, where it has one; the
   /// state of charge one is an estimate unless [socMeasured].
   final Map<ReadingQuantity, num> liveValues;
+
+  /// When the vehicle sent a live value that is held rather than polled
+  /// fresh (the tyres), so the tile can show its age.
+  final Map<ReadingQuantity, DateTime> liveReadAt;
 
   /// Whether the live state of charge is read from the battery management
   /// rather than estimated.
@@ -70,6 +75,7 @@ class ReadingTiles extends StatelessWidget {
   Widget _tile(ReadingQuantity quantity) => _ReadingTile(
     quantity: quantity,
     liveValue: liveValues[quantity],
+    liveReadAt: liveReadAt[quantity],
     socMeasured: socMeasured,
     lastEntry: lastEntries[quantity],
     phase: phase,
@@ -137,6 +143,7 @@ class _ReadingTile extends StatelessWidget {
   const _ReadingTile({
     required this.quantity,
     required this.liveValue,
+    required this.liveReadAt,
     required this.socMeasured,
     required this.lastEntry,
     required this.phase,
@@ -147,6 +154,7 @@ class _ReadingTile extends StatelessWidget {
 
   final ReadingQuantity quantity;
   final num? liveValue;
+  final DateTime? liveReadAt;
   final bool socMeasured;
   final ReadingMarker? lastEntry;
   final MarkerPhase? phase;
@@ -178,10 +186,24 @@ class _ReadingTile extends StatelessWidget {
             number: number,
             unit: quantity.unit,
             icon: Icons.sensors,
-            origin: 'Vehicle',
-            spoken: '${_spoken(number)}, from the vehicle',
+            origin: switch (_liveAgeText) {
+              final age? => 'Vehicle, $age',
+              null => 'Vehicle',
+            },
+            spoken: switch (_liveAgeText) {
+              final age? => '${_spoken(number)}, from the vehicle $age',
+              null => '${_spoken(number)}, from the vehicle',
+            },
             muted: false,
           );
+  }
+
+  /// How long ago a held live value was read, from one minute on.
+  String? get _liveAgeText {
+    final at = liveReadAt;
+    if (at == null) return null;
+    final age = now.difference(at);
+    return age < const Duration(minutes: 1) ? null : describeAge(age);
   }
 
   _TileContent _entry(ReadingMarker entry) {

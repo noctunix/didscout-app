@@ -909,6 +909,14 @@ void main() {
 
   group('tyre probe', () {
     final now = DateTime.utc(2026, 1, 1, 12);
+    var clockNow = now;
+    setUp(() => clockNow = now);
+
+    Map<ReadingQuantity, num> tyreValues() => {
+      for (final MapEntry(:key, :value)
+          in controller.liveInfo.tyreValues.entries)
+        key: value.value,
+    };
 
     /// Reply to `2218A<index>`: after the DID come four filler bytes, the
     /// wheel id (by default the one matching the slot), the pressure
@@ -948,7 +956,7 @@ void main() {
         bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
         recordingsDirectory: () async => tempDir,
         sessionIdFactory: () => 'fixed-session-id',
-        clock: () => now,
+        clock: () => clockNow,
         tickInterval: const Duration(milliseconds: 1),
         tyreWatchInterval: const Duration(milliseconds: 1),
         loadSettings: () async => const AppSettings.defaultValues().copyWith(
@@ -976,11 +984,8 @@ void main() {
         ['tyres_2218a1', 'tyres_2218a2', 'tyres_2218a3'],
       );
       expect([for (final s in steps) s.priority], [true, true, true]);
-      expect(
-        controller.liveInfo.tyreValues[ReadingQuantity.tyrePressureFl],
-        2.45,
-      );
-      expect(controller.liveInfo.tyreValues[ReadingQuantity.tyreTempFl], 23);
+      expect(tyreValues()[ReadingQuantity.tyrePressureFl], 2.45);
+      expect(tyreValues()[ReadingQuantity.tyreTempFl], 23);
 
       await controller.stop();
     });
@@ -1000,7 +1005,7 @@ void main() {
       () async {
         await startWithProbe(probe(tyreReply(0, wheel: 0x22, temp: 54)));
 
-        expect(controller.liveInfo.tyreValues, {
+        expect(tyreValues(), {
           ReadingQuantity.tyrePressureRl: 2.45,
           ReadingQuantity.tyreTempRl: 14,
         });
@@ -1045,7 +1050,7 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 30));
 
-      final values = controller.liveInfo.tyreValues;
+      final values = tyreValues();
       expect(values[ReadingQuantity.tyrePressureFl], 2.45);
       expect(values[ReadingQuantity.tyrePressureFr], 2.45);
       expect(values[ReadingQuantity.tyreTempFr], 23);
@@ -1053,6 +1058,29 @@ void main() {
       expect(fakeNative.enqueued, hasLength(1));
 
       await controller.stop();
+    });
+
+    test('tyre values stay with the time they were read however old they '
+        'get, until the recording stops', () async {
+      await startWithProbe(probe(tyreReply(0)));
+      fakeNative.liveStateResult = ObdLiveStateMessage(
+        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+        timebaseId: 't1',
+        exchanges: [probe('NO DATA')],
+      );
+      clockNow = now.add(const Duration(minutes: 40));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final held =
+          controller.liveInfo.tyreValues[ReadingQuantity.tyrePressureFl]!;
+      expect(held.value, 2.45);
+      expect(
+        held.at.isAtSameMomentAs(now.subtract(const Duration(seconds: 1))),
+        isTrue,
+      );
+
+      await controller.stop();
+      expect(controller.liveInfo.tyreValues, isEmpty);
     });
   });
 

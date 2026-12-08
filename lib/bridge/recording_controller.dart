@@ -123,7 +123,6 @@ const String _tyresModuleId = 'tyres';
 const String _tyresRequestHeader = '70B';
 const String _tyresResponseHeader = '775';
 const int _tyresProbeIntervalMs = 120000;
-const Duration _tyresFreshness = Duration(minutes: 5);
 const String _tyresProbeSignalId = 'tyres_2218a0';
 const String _tyresProbeCommand = '2218A0';
 
@@ -180,18 +179,7 @@ class _LiveSignalSpec {
     this.command,
     this.responseHeader, [
     this.intervalMs,
-  ]) : maxAge = null;
-
-  /// A spec whose value stays visible for [maxAge] regardless of its
-  /// interval: the quiet-module backoff stretches such a step's reads far
-  /// beyond [intervalMs].
-  const _LiveSignalSpec.quiet(
-    this.moduleId,
-    this.command,
-    this.responseHeader,
-    this.intervalMs,
-    this.maxAge,
-  );
+  ]);
   final String moduleId;
   final String command;
   final String responseHeader;
@@ -200,17 +188,13 @@ class _LiveSignalSpec {
   /// [AppSettings.speedPollIntervalMs].
   final int? intervalMs;
 
-  final Duration? maxAge;
-
   int plannedIntervalMs(AppSettings settings) =>
       intervalMs ?? settings.speedPollIntervalMs;
 
-  Duration freshnessWindow(AppSettings settings) =>
-      maxAge ??
-      Duration(
-        milliseconds: (plannedIntervalMs(settings) * _liveFreshnessIntervals)
-            .round(),
-      );
+  Duration freshnessWindow(AppSettings settings) => Duration(
+    milliseconds: (plannedIntervalMs(settings) * _liveFreshnessIntervals)
+        .round(),
+  );
 }
 
 /// Planned in every mode: the speed because discovery is motion-aware and
@@ -272,12 +256,11 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
     _bmsResponseHeader,
     30000,
   ),
-  _tyresProbeSignalId: _LiveSignalSpec.quiet(
+  _tyresProbeSignalId: _LiveSignalSpec(
     _tyresModuleId,
     _tyresProbeCommand,
     _tyresResponseHeader,
     _tyresProbeIntervalMs,
-    _tyresFreshness,
   ),
 };
 
@@ -816,6 +799,7 @@ class RecordingController extends ChangeNotifier {
     num? prefill,
     PrefillOrigin? prefillOrigin,
     num? liveValue,
+    DateTime? liveReadAt,
     SocSource? liveSource,
   }) {
     markers.addReading(
@@ -827,6 +811,7 @@ class RecordingController extends ChangeNotifier {
       prefill: prefill,
       prefillOrigin: prefillOrigin,
       liveValue: liveValue,
+      liveReadAt: liveReadAt,
       liveSource: liveSource,
       speedKmh: _liveInfo.speedKmh,
     );
@@ -1564,8 +1549,8 @@ class RecordingController extends ChangeNotifier {
     }
   }
 
-  /// Remembers the tyre values [exchange] (a reply to one tyre DID) carries,
-  /// for [_tyresFreshness]; anything but a valid reply changes nothing.
+  /// Remembers the tyre values [exchange] (a reply to one tyre DID) carries
+  /// until the recording stops; anything but a valid reply changes nothing.
   void _holdTyreExchange(ObdSignalExchangeMessage exchange) {
     final command = _tyresCommands[exchange.signalId];
     final raw = exchange.rawResponseText;
@@ -2043,10 +2028,7 @@ class RecordingController extends ChangeNotifier {
         chargePowerKw: chargePowerKw,
         socBms0319Percent: socBms0319Percent,
         socBms0340Percent: socBms0340Percent,
-        tyreValues: {
-          for (final MapEntry(:key, :value) in _tyreHeld.entries)
-            if (now.difference(value.at) <= _tyresFreshness) key: value.value,
-        },
+        tyreValues: Map.unmodifiable(_tyreHeld),
       );
       _updateAutomaticPhase(speedKmh, newSpeedReadAt);
     } catch (_) {

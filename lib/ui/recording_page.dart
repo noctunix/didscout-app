@@ -152,6 +152,7 @@ class _RecordingPageState extends State<RecordingPage> {
     required ReadingQuantity quantity,
     required num? liveValue,
     required SocSource? liveSource,
+    required DateTime? liveReadAt,
     required num? batteryTempC,
     required ReadingMarker? lastEntry,
     required DateTime now,
@@ -171,6 +172,10 @@ class _RecordingPageState extends State<RecordingPage> {
                 '±1.5 pp';
       return 'Vehicle estimate ≈ ${formatReadingValue(liveValue)} % '
           '(${_groupThousands(storedEnergyWh)} Wh, $accuracy)';
+    }
+    if (liveValue != null && liveReadAt != null) {
+      return 'Vehicle read ${formatReadingValue(liveValue)} ${quantity.unit} '
+          '${describeAge(now.difference(liveReadAt))}';
     }
     if (liveValue != null) {
       return 'Vehicle reads ${formatReadingValue(liveValue)} ${quantity.unit}';
@@ -192,6 +197,9 @@ class _RecordingPageState extends State<RecordingPage> {
     final liveSource = quantity == ReadingQuantity.soc
         ? _controller.liveInfo.liveSoc(batteryTempC: batteryTempC)?.source
         : null;
+    final liveReadAt = liveValue == null
+        ? null
+        : _controller.liveInfo.tyreValues[quantity]?.at;
     final lastEntry = _lastReadings[quantity];
     final (num? prefill, PrefillOrigin? prefillOrigin) = liveValue != null
         ? (liveValue, PrefillOrigin.live)
@@ -206,6 +214,7 @@ class _RecordingPageState extends State<RecordingPage> {
         quantity: quantity,
         liveValue: liveValue,
         liveSource: liveSource,
+        liveReadAt: liveReadAt,
         batteryTempC: batteryTempC,
         lastEntry: lastEntry,
         now: readAt,
@@ -221,6 +230,7 @@ class _RecordingPageState extends State<RecordingPage> {
       prefill: prefill,
       prefillOrigin: prefillOrigin,
       liveValue: liveValue,
+      liveReadAt: liveReadAt,
       liveSource: liveSource,
     );
   }
@@ -358,6 +368,11 @@ class _RecordingPageState extends State<RecordingPage> {
                         batteryTempC,
                       ),
                   },
+                  liveReadAt: {
+                    for (final MapEntry(:key, :value)
+                        in _controller.liveInfo.tyreValues.entries)
+                      key: value.at,
+                  },
                   lastEntries: lastReadings,
                   phase: _controller.markers.currentPhase,
                   due: {for (final prompt in prompts) prompt.quantity},
@@ -425,13 +440,13 @@ num? _liveValueFor(
   ReadingQuantity.tyrePressureFr ||
   ReadingQuantity.tyrePressureRl ||
   ReadingQuantity.tyrePressureRr => switch (info.tyreValues[quantity]) {
-    final bar? => displayTyrePressureBar(bar),
+    (:final value, at: _) => displayTyrePressureBar(value),
     null => null,
   },
   ReadingQuantity.tyreTempFl ||
   ReadingQuantity.tyreTempFr ||
   ReadingQuantity.tyreTempRl ||
-  ReadingQuantity.tyreTempRr => info.tyreValues[quantity],
+  ReadingQuantity.tyreTempRr => info.tyreValues[quantity]?.value,
   ReadingQuantity.insideTemp || ReadingQuantity.chargePowerMax => null,
 };
 
