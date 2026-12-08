@@ -102,7 +102,7 @@ class ReadingTiles extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       ..._rows(_tileQuantities(phase)),
-      if (phase == MarkerPhase.drive) ...[
+      if (phase == MarkerPhase.drive || phase == MarkerPhase.stand) ...[
         const SizedBox(height: 16),
         Align(
           alignment: Alignment.centerLeft,

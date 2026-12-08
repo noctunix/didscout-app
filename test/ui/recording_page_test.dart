@@ -691,13 +691,23 @@ void main() {
       expect(marker.source, ReadingSource.stepped);
     });
 
-    testWidgets('tyre tiles appear only while driving and their pressure '
-        'steppers move by 0.1 bar without rounding noise', (tester) async {
+    testWidgets('tyre tiles appear only while driving or standing and their '
+        'pressure steppers move by 0.1 bar without rounding noise', (
+      tester,
+    ) async {
       final controller = _fakeController();
       await pumpPage(tester, controller: controller);
       expect(find.text('Pressure front left'), findsNothing);
 
+      controller.addPhase(MarkerPhase.park);
+      await tester.pump();
+      expect(find.text('Pressure front left'), findsNothing);
+
       controller.addPhase(MarkerPhase.drive);
+      await tester.pump();
+      expect(find.text('Pressure front left'), findsOneWidget);
+
+      controller.addPhase(MarkerPhase.stand);
       await tester.pump();
       await openTile(tester, 'Pressure front left');
       await tester.enterText(find.byType(TextField), '2.3');
