@@ -132,9 +132,8 @@ class AppSettings {
 
   /// Sent as `ATST` + two hex digits (the value in 4 ms units) in the
   /// plan's init and resync sequences, right after the existing formatting
-  /// commands -- null (the default) sends no `ATST` at all, leaving the
-  /// adapter's own default response timeout in effect. Too short a value
-  /// can miss a slow ECU behind a gateway.
+  /// commands -- null (the default) sends the app's own default of 100 ms.
+  /// Too short a value can miss a slow ECU behind a gateway.
   final int? adapterResponseTimeoutMs;
 
   /// The plugin's reconnect-attempt counter only ever counts up within a

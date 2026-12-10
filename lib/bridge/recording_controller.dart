@@ -281,12 +281,21 @@ const List<String> _adapterInitCommands = [
   'ATH1',
 ];
 
-/// [_adapterInitCommands] plus, when [AppSettings.adapterResponseTimeoutMs]
-/// is set, the `ATST` command right after them -- used for both the plan's
-/// `init` and `resync` sequences.
+/// The response timeout the plan sets when
+/// [AppSettings.adapterResponseTimeoutMs] is unset: 0x19 x 4 ms = 100 ms,
+/// what a NO DATA took with the OBDLink CX's own default. obdbridge restores
+/// the init's timing after [_tyresTiming], and without an `ATST` in init it
+/// restores the ELM327 default `ATST32`, which made every NO DATA and every
+/// reply of unknown length wait about 100 ms longer.
+const String _defaultAdapterResponseTimeout = 'ATST19';
+
+/// [_adapterInitCommands] plus the `ATST` command for
+/// [AppSettings.adapterResponseTimeoutMs], else
+/// [_defaultAdapterResponseTimeout] -- used for both the plan's `init` and
+/// `resync` sequences.
 List<String> _adapterSequence(AppSettings settings) => [
   ..._adapterInitCommands,
-  ?settings.adapterResponseTimeoutCommand,
+  settings.adapterResponseTimeoutCommand ?? _defaultAdapterResponseTimeout,
 ];
 
 /// The generator's own default survey interval in `vag_ppe_plan_data.dart`

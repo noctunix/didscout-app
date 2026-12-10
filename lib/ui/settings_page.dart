@@ -424,14 +424,14 @@ class _ScoutSpeedSectionHeader extends StatelessWidget {
 }
 
 /// A row of selectable chips for [AppSettings.adapterResponseTimeoutMs]:
-/// "Adapter default" (null, no `ATST` sent) or one of the fixed ms values.
+/// the app's default (null, 100 ms) or one of the other fixed ms values.
 class _AdapterResponseTimeoutSetting extends StatelessWidget {
   const _AdapterResponseTimeoutSetting({
     required this.value,
     required this.onChanged,
   });
 
-  static const _options = <int?>[null, 50, 100, 150, 200];
+  static const _options = <int?>[null, 50, 150, 200];
 
   final int? value;
   final ValueChanged<int?> onChanged;
@@ -455,7 +455,7 @@ class _AdapterResponseTimeoutSetting extends StatelessWidget {
               for (final option in _options)
                 ChoiceChip(
                   label: Text(
-                    option == null ? 'Adapter default' : '$option ms',
+                    option == null ? 'Default (100 ms)' : '$option ms',
                   ),
                   selected: value == option,
                   onSelected: (_) => onChanged(option),

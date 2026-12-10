@@ -373,23 +373,24 @@ void main() {
       expect(speedStep.intervalMs, 25000);
     });
 
-    test('no ATST command is sent by default', () {
+    test('init and resync end in a 100 ms ATST by default', () {
       final defaultPlan = RecordingController.buildPlanForTesting();
 
-      expect(defaultPlan.init.any((c) => c.startsWith('ATST')), isFalse);
-      expect(defaultPlan.resync.any((c) => c.startsWith('ATST')), isFalse);
+      expect(defaultPlan.init.last, 'ATST19');
+      expect(defaultPlan.resync.last, 'ATST19');
+      expect(defaultPlan.init.where((c) => c.startsWith('ATST')), hasLength(1));
     });
 
     test('an ATST command is appended to init and resync after the existing '
         'formatting commands when set', () {
       final customPlan = RecordingController.buildPlanForTesting(
         settings: const AppSettings.defaultValues().copyWith(
-          adapterResponseTimeoutMs: 100,
+          adapterResponseTimeoutMs: 200,
         ),
       );
 
-      expect(customPlan.init.last, 'ATST19');
-      expect(customPlan.resync.last, 'ATST19');
+      expect(customPlan.init.last, 'ATST32');
+      expect(customPlan.resync.last, 'ATST32');
       expect(customPlan.init.length, greaterThan(1));
     });
   });
