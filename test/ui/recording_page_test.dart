@@ -970,7 +970,7 @@ void main() {
 
     testWidgets('the SoC prefill is the battery management value rounded up, '
         'recorded with its source; the energy fit is not used', (tester) async {
-      // 0319 raw 0x0636 = 1590 -> 59.44 %, shown as 60 %.
+      // 0319 raw 0x0636 = 1590 -> 59.32 %, shown as 60 %.
       final controller = _fakeController(
         fakeNative: _FakeNativeObdApi()
           ..storedEnergyResponse = '77A07622AB80000098B'

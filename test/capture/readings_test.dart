@@ -239,11 +239,16 @@ void main() {
       return bytes;
     }
 
-    test('0319 is uint16 at byte 0, times 0.050497 minus 20.855', () {
-      // 1593 * 0.050497 - 20.855 = 59.587; 1228 -> 41.155.
-      expect(decodeBmsSocPercent0319(word(1593)), closeTo(59.587, 1e-3));
-      expect(decodeBmsSocPercent0319(word(1228)), closeTo(41.155, 1e-3));
+    test('0319 is uint16 at byte 0, times 0.050287 minus 20.635', () {
+      // 1593 * 0.050287 - 20.635 = 59.472; 1228 -> 41.117.
+      expect(decodeBmsSocPercent0319(word(1593)), closeTo(59.472, 1e-3));
+      expect(decodeBmsSocPercent0319(word(1228)), closeTo(41.117, 1e-3));
       expect(decodeBmsSocPercent0319(Uint8List(1)), isNull);
+    });
+
+    test('0319 raw 1881 shows as 74 %, as the vehicle displayed it', () {
+      // 1881 * 0.050287 - 20.635 = 73.955, rounded up to 74.
+      expect(displaySocPercent(decodeBmsSocPercent0319(word(1881))!), 74);
     });
 
     test('0340 is uint16 at byte 18, times 0.10778 minus 4.307', () {

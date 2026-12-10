@@ -336,10 +336,10 @@ num displayTyrePressureBar(num bar) =>
 
 /// Decodes a `220319` (battery management `17FC007B`) positive payload to
 /// the state of charge in percent: uint16 big-endian at byte 0, times
-/// 0.050497 minus 20.855. Not yet rounded, see [displaySocPercent].
+/// 0.050287 minus 20.635. Not yet rounded, see [displaySocPercent].
 double? decodeBmsSocPercent0319(Uint8List payload) {
   if (payload.length < 2) return null;
-  return ((payload[0] << 8) | payload[1]) * 0.050497 - 20.855;
+  return ((payload[0] << 8) | payload[1]) * 0.050287 - 20.635;
 }
 
 /// Decodes a `220340` (battery management `17FC007B`) positive payload to
@@ -354,7 +354,7 @@ double? decodeBmsSocPercent0340(Uint8List payload) {
 /// from a `2206C7` (battery management `17FC007B`) positive payload, in
 /// whole kW: uint16 big-endian at byte 0, times 0.2115 minus 11.9,
 /// clamped to 0. Not a decoded DID: a fit of the owner's readings on this
-/// one vehicle (33 readings, 19 sessions; leave-one-session-out p90 error
+/// one vehicle (53 readings, 21 sessions; leave-one-session-out p90 error
 /// 8 kW, max 15 kW). Only valid up to a raw value of 480 (about 90 kW);
 /// above it the readings scatter between 100 and 260 kW, so the estimate
 /// is null there, as it is for a payload shorter than two bytes.
