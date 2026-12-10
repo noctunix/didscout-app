@@ -46,7 +46,8 @@ class ReadingTiles extends StatelessWidget {
   });
 
   /// The vehicle's own live value per quantity, where it has one; the
-  /// state of charge one is an estimate unless [socMeasured].
+  /// state of charge one is an estimate unless [socMeasured], the
+  /// predicted maximum charging power one always is.
   final Map<ReadingQuantity, num> liveValues;
 
   /// When the vehicle sent a live value that is held rather than polled
@@ -172,7 +173,12 @@ class _ReadingTile extends StatelessWidget {
 
   _TileContent _live(num value) {
     final number = _number(value);
-    return quantity == ReadingQuantity.soc && !socMeasured
+    final estimate = switch (quantity) {
+      ReadingQuantity.soc => !socMeasured,
+      ReadingQuantity.chargePowerMax => true,
+      _ => false,
+    };
+    return estimate
         ? (
             number: '≈ $number',
             unit: quantity.unit,

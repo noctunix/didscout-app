@@ -9,14 +9,19 @@ void main() {
 
   Future<void> pumpTiles(
     WidgetTester tester, {
-    required Map<ReadingQuantity, DateTime> liveReadAt,
+    Map<ReadingQuantity, num> liveValues = const {
+      ReadingQuantity.tyrePressureFl: 2.4,
+    },
+    Map<ReadingQuantity, DateTime> liveReadAt = const {},
+    bool socMeasured = false,
   }) => tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: SingleChildScrollView(
           child: ReadingTiles(
-            liveValues: const {ReadingQuantity.tyrePressureFl: 2.4},
+            liveValues: liveValues,
             liveReadAt: liveReadAt,
+            socMeasured: socMeasured,
             lastEntries: const {},
             phase: MarkerPhase.stand,
             due: const {},
@@ -56,5 +61,31 @@ void main() {
 
     expect(find.text('Vehicle'), findsOneWidget);
     expect(find.textContaining('ago'), findsNothing);
+  });
+
+  testWidgets('the live predicted max charging power shows as an estimate', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await pumpTiles(
+      tester,
+      liveValues: const {
+        ReadingQuantity.soc: 61,
+        ReadingQuantity.chargePowerMax: 85,
+      },
+      socMeasured: true,
+    );
+
+    expect(find.text('≈ 85 kW'), findsOneWidget);
+    expect(find.text('61 %'), findsOneWidget);
+    expect(find.text('Estimate'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(
+        'Max. charging power, approximately 85 kilowatts, estimated from '
+        'the vehicle',
+      ),
+      findsOneWidget,
+    );
+    semantics.dispose();
   });
 }

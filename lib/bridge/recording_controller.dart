@@ -166,12 +166,12 @@ const int _bmsReadDeadlineExtraMs = 10000;
 /// stay below 15 kB. 24 KiB leaves room for a stray LF and spaces.
 const int _maxResponseBytes = 24 * 1024;
 
-/// How often [_bmsModuleId]'s DIDs `06C7`/`06C8` are read -- fixed steps
-/// for curve-fitting while charging, not decoded for a live tile.
+/// How often [_bmsModuleId]'s DID `06C8` is read -- a fixed step for
+/// curve-fitting while charging, not decoded for a live tile.
 const int _bmsExtraDidIntervalMs = 30000;
 
 /// [_bmsModuleId] DIDs read as fixed steps every [_bmsExtraDidIntervalMs].
-const List<String> _bmsExtraDids = ['06C7', '06C8'];
+const List<String> _bmsExtraDids = ['06C8'];
 
 /// A live value counts for this many of its step's planned intervals after
 /// it was received, the same rule as [AppSettings.speedFreshnessWindow]:
@@ -208,9 +208,9 @@ class _LiveSignalSpec {
 
 /// Planned in every mode: the speed because discovery is motion-aware and
 /// needs it even in [RecordingMode.scoutOnly]; energy, range, odometer,
-/// outside temperature, battery temperature and charging power because
-/// they are what readings typed off the vehicle's displays are checked
-/// against.
+/// outside temperature, battery temperature, charging power and the
+/// predicted maximum charging power because they are what readings typed
+/// off the vehicle's displays are checked against.
 const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
   'module7_22f40d': _LiveSignalSpec(
     'module7',
@@ -270,6 +270,12 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
     _tyresProbeCommand,
     _tyresResponseHeader,
     _tyresProbeIntervalMs,
+  ),
+  'vag29-7B_2206c7': _LiveSignalSpec(
+    _bmsModuleId,
+    '2206C7',
+    _bmsResponseHeader,
+    30000,
   ),
 };
 
@@ -2002,6 +2008,7 @@ class RecordingController extends ChangeNotifier {
       double? chargePowerKw;
       int? socBms0319Percent;
       int? socBms0340Percent;
+      int? chargePowerMaxEstimateKw;
       DateTime? newSpeedReadAt;
       for (final exchange in state.exchanges) {
         if (exchange.transport != ObdTransportStatusMessage.ok ||
@@ -2046,6 +2053,8 @@ class RecordingController extends ChangeNotifier {
           case 'vag29-7B_220340':
             final soc = decodeBmsSocPercent0340(payload);
             socBms0340Percent = soc == null ? null : displaySocPercent(soc);
+          case 'vag29-7B_2206c7':
+            chargePowerMaxEstimateKw = estimateChargePowerMaxKw(payload);
         }
       }
       _liveInfo = LiveVehicleInfo(
@@ -2058,6 +2067,7 @@ class RecordingController extends ChangeNotifier {
         chargePowerKw: chargePowerKw,
         socBms0319Percent: socBms0319Percent,
         socBms0340Percent: socBms0340Percent,
+        chargePowerMaxEstimateKw: chargePowerMaxEstimateKw,
         tyreValues: Map.unmodifiable(_tyreHeld),
       );
       _updateAutomaticPhase(speedKmh, newSpeedReadAt);

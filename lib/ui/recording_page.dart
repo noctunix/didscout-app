@@ -185,6 +185,10 @@ class _RecordingPageState extends State<RecordingPage> {
       return 'Vehicle estimate ≈ ${formatReadingValue(liveValue)} % '
           '(${_groupThousands(storedEnergyWh)} Wh, $accuracy)';
     }
+    if (liveValue != null && quantity == ReadingQuantity.chargePowerMax) {
+      return 'Vehicle estimate ≈ ${formatReadingValue(liveValue)} '
+          '${quantity.unit} (battery management DID 06C7, ±8 kW)';
+    }
     if (liveValue != null && liveReadAt != null) {
       return 'Vehicle read ${formatReadingValue(liveValue)} ${quantity.unit} '
           '${describeAge(now.difference(liveReadAt))}';
@@ -456,6 +460,7 @@ num? _liveValueFor(
   // Rounded to whole units, as the vehicle's displays show them.
   ReadingQuantity.batteryTemp => info.batteryTempC?.round(),
   ReadingQuantity.chargePower => info.chargePowerKw?.round(),
+  ReadingQuantity.chargePowerMax => info.chargePowerMaxEstimateKw,
   ReadingQuantity.tyrePressureFl ||
   ReadingQuantity.tyrePressureFr ||
   ReadingQuantity.tyrePressureRl ||
@@ -467,7 +472,7 @@ num? _liveValueFor(
   ReadingQuantity.tyreTempFr ||
   ReadingQuantity.tyreTempRl ||
   ReadingQuantity.tyreTempRr => info.tyreValues[quantity]?.value,
-  ReadingQuantity.insideTemp || ReadingQuantity.chargePowerMax => null,
+  ReadingQuantity.insideTemp => null,
 };
 
 /// Human-readable status line and icon for [RecordingPhase].

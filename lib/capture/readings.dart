@@ -179,6 +179,7 @@ class LiveVehicleInfo {
     this.chargePowerKw,
     this.socBms0319Percent,
     this.socBms0340Percent,
+    this.chargePowerMaxEstimateKw,
     this.tyreValues = const {},
   });
 
@@ -197,6 +198,10 @@ class LiveVehicleInfo {
   /// has no fresh sample.
   final int? socBms0319Percent;
   final int? socBms0340Percent;
+
+  /// [estimateChargePowerMaxKw] of the latest fresh `2206C7` sample; null
+  /// without one, or while the estimate is not valid.
+  final int? chargePowerMaxEstimateKw;
 
   /// The per-wheel tyre pressures (bar) and temperatures (°C) last read
   /// during this recording, each with the time it was received; a wheel
@@ -343,6 +348,21 @@ double? decodeBmsSocPercent0319(Uint8List payload) {
 double? decodeBmsSocPercent0340(Uint8List payload) {
   if (payload.length < 20) return null;
   return ((payload[18] << 8) | payload[19]) * 0.10778 - 4.307;
+}
+
+/// Estimates the predicted maximum charging power the vehicle displays
+/// from a `2206C7` (battery management `17FC007B`) positive payload, in
+/// whole kW: uint16 big-endian at byte 0, times 0.2115 minus 11.9,
+/// clamped to 0. Not a decoded DID: a fit of the owner's readings on this
+/// one vehicle (33 readings, 19 sessions; leave-one-session-out p90 error
+/// 8 kW, max 15 kW). Only valid up to a raw value of 480 (about 90 kW);
+/// above it the readings scatter between 100 and 260 kW, so the estimate
+/// is null there, as it is for a payload shorter than two bytes.
+int? estimateChargePowerMaxKw(Uint8List payload) {
+  if (payload.length < 2) return null;
+  final raw = (payload[0] << 8) | payload[1];
+  if (raw > 480) return null;
+  return max((raw * 0.2115 - 11.9).round(), 0);
 }
 
 /// The state of charge the vehicle displays for the battery management's

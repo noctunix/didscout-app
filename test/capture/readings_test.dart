@@ -194,6 +194,43 @@ void main() {
     });
   });
 
+  group('estimateChargePowerMaxKw', () {
+    test('uint16 at byte 0, times 0.2115 minus 11.9, rounded', () {
+      // 300 (0x012C) * 0.2115 - 11.9 = 51.55.
+      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0x2C])), 52);
+      // Trailing bytes are ignored.
+      expect(
+        estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0x2C, 0xFF, 0xFF])),
+        52,
+      );
+    });
+
+    test('is valid up to a raw value of 480 only', () {
+      // 480 (0x01E0) * 0.2115 - 11.9 = 89.62.
+      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0xE0])), 90);
+      expect(
+        estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0xE1])),
+        isNull,
+      );
+      expect(
+        estimateChargePowerMaxKw(Uint8List.fromList([0xFF, 0xFF])),
+        isNull,
+      );
+    });
+
+    test('is clamped to 0 kW', () {
+      // 0 -> -11.9; 50 (0x32) -> -1.325; 60 (0x3C) -> 0.79.
+      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x00, 0x00])), 0);
+      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x00, 0x32])), 0);
+      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x00, 0x3C])), 1);
+    });
+
+    test('too short is null', () {
+      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x01])), isNull);
+      expect(estimateChargePowerMaxKw(Uint8List(0)), isNull);
+    });
+  });
+
   group('battery management state of charge', () {
     Uint8List word(int raw, {int at = 0, int length = 2}) {
       final bytes = Uint8List(length);
