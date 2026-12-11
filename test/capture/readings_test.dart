@@ -194,6 +194,62 @@ void main() {
     });
   });
 
+  group('decodeBattery12v', () {
+    test('voltage, signed current and state of charge', () {
+      // 0x2B43 = 11075 mV + 4 V; 0x00000391 = +913 mA; 0x5F = 95 %.
+      final charging = decodeBattery12v(
+        Uint8List.fromList([0x2B, 0x43, 0x00, 0x00, 0x03, 0x91, 0x00, 0x5F]),
+      )!;
+      expect(charging.voltageV, closeTo(15.075, 1e-9));
+      expect(charging.currentA, closeTo(0.913, 1e-9));
+      expect(charging.socPercent, 95);
+      expect(charging.flow, Battery12vFlow.charging);
+
+      // 0x239F = 9119 mV + 4 V; 0xFFFFFF2D = -211 mA.
+      final discharging = decodeBattery12v(
+        Uint8List.fromList([0x23, 0x9F, 0xFF, 0xFF, 0xFF, 0x2D, 0x00, 0x5F]),
+      )!;
+      expect(discharging.voltageV, closeTo(13.119, 1e-9));
+      expect(discharging.currentA, closeTo(-0.211, 1e-9));
+      expect(discharging.flow, Battery12vFlow.discharging);
+    });
+
+    test('too short is null', () {
+      expect(
+        decodeBattery12v(
+          Uint8List.fromList([0x2B, 0x43, 0x00, 0x00, 0x03, 0x91, 0x00]),
+        ),
+        isNull,
+      );
+      expect(decodeBattery12v(Uint8List(0)), isNull);
+    });
+
+    test('a state of charge above 100 % is null', () {
+      expect(
+        decodeBattery12v(
+          Uint8List.fromList([0x2B, 0x43, 0x00, 0x00, 0x03, 0x91, 0x00, 0x65]),
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('Battery12vReading.flow', () {
+    Battery12vFlow flow(double currentA) => Battery12vReading(
+      voltageV: 12.6,
+      currentA: currentA,
+      socPercent: 80,
+    ).flow;
+
+    test('within plus/minus 0.2 A is resting', () {
+      expect(flow(0.2), Battery12vFlow.resting);
+      expect(flow(0), Battery12vFlow.resting);
+      expect(flow(-0.2), Battery12vFlow.resting);
+      expect(flow(0.201), Battery12vFlow.charging);
+      expect(flow(-0.201), Battery12vFlow.discharging);
+    });
+  });
+
   group('estimateChargePowerMaxKw', () {
     test('uint16 at byte 0, times 0.2115 minus 11.9, rounded', () {
       // 300 (0x012C) * 0.2115 - 11.9 = 51.55.

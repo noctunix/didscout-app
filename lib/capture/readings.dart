@@ -180,6 +180,7 @@ class LiveVehicleInfo {
     this.socBms0319Percent,
     this.socBms0340Percent,
     this.chargePowerMaxEstimateKw,
+    this.battery12v,
     this.tyreValues = const {},
   });
 
@@ -202,6 +203,10 @@ class LiveVehicleInfo {
   /// [estimateChargePowerMaxKw] of the latest fresh `2206C7` sample; null
   /// without one, or while the estimate is not valid.
   final int? chargePowerMaxEstimateKw;
+
+  /// The 12 V battery state last read during this recording, with the
+  /// time it was received; held however old, so a tile can show its age.
+  final ({Battery12vReading reading, DateTime at})? battery12v;
 
   /// The per-wheel tyre pressures (bar) and temperatures (°C) last read
   /// during this recording, each with the time it was received; a wheel
@@ -363,6 +368,56 @@ int? estimateChargePowerMaxKw(Uint8List payload) {
   final raw = (payload[0] << 8) | payload[1];
   if (raw > 480) return null;
   return max((raw * 0.2115 - 11.9).round(), 0);
+}
+
+/// Which way current flows through the 12 V battery.
+enum Battery12vFlow { charging, resting, discharging }
+
+/// Currents within plus/minus this many amperes count as
+/// [Battery12vFlow.resting]: a parked vehicle's quiescent draw stays
+/// inside it, the DC/DC converter's charging current does not.
+const double battery12vRestingBandA = 0.2;
+
+/// The 12 V battery state the gateway reports in DID `2AF7`.
+class Battery12vReading {
+  /// Creates a reading of [voltageV] volts, [currentA] amperes (positive
+  /// while the battery is being charged) and [socPercent] percent.
+  const Battery12vReading({
+    required this.voltageV,
+    required this.currentA,
+    required this.socPercent,
+  });
+
+  final double voltageV;
+
+  /// Positive while the battery is being charged.
+  final double currentA;
+
+  final int socPercent;
+
+  /// [currentA] classified by [battery12vRestingBandA].
+  Battery12vFlow get flow => currentA > battery12vRestingBandA
+      ? Battery12vFlow.charging
+      : currentA < -battery12vRestingBandA
+      ? Battery12vFlow.discharging
+      : Battery12vFlow.resting;
+}
+
+/// Decodes a `222AF7` (gateway) positive payload: voltage as uint16
+/// big-endian at byte 0 in mV plus 4 V, current as int32 big-endian at
+/// byte 2 in mA, state of charge in percent at byte 7. The layout is
+/// plausible but unverified against a reference meter. Null for a payload
+/// shorter than eight bytes or a state of charge above 100 %.
+Battery12vReading? decodeBattery12v(Uint8List payload) {
+  if (payload.length < 8) return null;
+  final socPercent = payload[7];
+  if (socPercent > 100) return null;
+  final data = ByteData.sublistView(payload);
+  return Battery12vReading(
+    voltageV: (data.getUint16(0) + 4000) / 1000,
+    currentA: data.getInt32(2) / 1000,
+    socPercent: socPercent,
+  );
 }
 
 /// The state of charge the vehicle displays for the battery management's

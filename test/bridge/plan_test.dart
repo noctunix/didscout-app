@@ -48,8 +48,8 @@ void main() {
       'vag29-7B_220340',
       'tyres_2218a0',
       'vag29-7B_2206c7',
-      'vag29-7B_2206c8',
       'module6_222af7',
+      'vag29-7B_2206c8',
       'module7_22f449',
       'module7_22f442',
     });
@@ -164,8 +164,8 @@ void main() {
       'vag29-7B_220340',
       'tyres_2218a0',
       'vag29-7B_2206c7',
-      'vag29-7B_2206c8',
       'module6_222af7',
+      'vag29-7B_2206c8',
     ];
 
     test('reads only speed, energy, range, odometer, outside temp., '
@@ -184,7 +184,7 @@ void main() {
       expect(intervals['vag29-7B_2206c8'], 30000);
       expect(intervals['vag29-7B_220319'], 30000);
       expect(intervals['vag29-7B_220340'], 30000);
-      expect(intervals['module6_222af7'], 600000);
+      expect(intervals['module6_222af7'], 60000);
       expect(intervals['tyres_2218a0'], 120000);
     });
 

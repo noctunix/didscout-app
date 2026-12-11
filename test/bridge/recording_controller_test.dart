@@ -803,6 +803,36 @@ void main() {
 
       await controller.stop();
     });
+
+    test(
+      'the 12 V battery is held with its receive time however old',
+      () async {
+        final readAt = now.subtract(const Duration(minutes: 10));
+        fakeNative.liveStateResult = ObdLiveStateMessage(
+          link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+          timebaseId: 't1',
+          exchanges: [
+            ObdSignalExchangeMessage(
+              signalId: 'module6_222af7',
+              transport: ObdTransportStatusMessage.ok,
+              rawResponseText:
+                  '77A 10 0B 62 2A F7 2B 43 00\n77A 21 00 03 91 00 5F',
+              receivedAtEpochMs: readAt.millisecondsSinceEpoch,
+            ),
+          ],
+        );
+
+        await startAndPoll();
+
+        final battery = controller.liveInfo.battery12v!;
+        expect(battery.reading.voltageV, closeTo(15.075, 1e-9));
+        expect(battery.reading.currentA, closeTo(0.913, 1e-9));
+        expect(battery.reading.socPercent, 95);
+        expect(battery.at.isAtSameMomentAs(readAt), isTrue);
+
+        await controller.stop();
+      },
+    );
   });
 
   group('battery management state of charge', () {
