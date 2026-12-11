@@ -409,20 +409,7 @@ class Battery12vTile extends StatelessWidget {
             '${stale ? ', read ${describeAge(age)}' : ''}';
         (background, foreground) = stale
             ? (colors.surfaceContainerHighest, colors.onSurfaceVariant)
-            : switch (health) {
-                Battery12vHealth.good => (
-                  colors.primaryContainer,
-                  colors.onPrimaryContainer,
-                ),
-                Battery12vHealth.fair => (
-                  colors.tertiaryContainer,
-                  colors.onTertiaryContainer,
-                ),
-                Battery12vHealth.poor => (
-                  colors.errorContainer,
-                  colors.onErrorContainer,
-                ),
-              };
+            : battery12vHealthColors(health, colors);
     }
     final smallStyle = textTheme.bodySmall?.copyWith(color: foreground);
     return Semantics(
@@ -488,4 +475,31 @@ class Battery12vTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The tile background and text colour for [health]: green, amber or the
+/// theme's error container, each as a tonal container pair so it stays
+/// readable in light and dark themes alike.
+///
+/// [colors] is the surrounding colour scheme; its brightness picks the
+/// tones and it supplies the error pair.
+///
+/// Returns the (background, foreground) pair.
+(Color, Color) battery12vHealthColors(
+  Battery12vHealth health,
+  ColorScheme colors,
+) {
+  ColorScheme seeded(Color seed) =>
+      ColorScheme.fromSeed(seedColor: seed, brightness: colors.brightness);
+  return switch (health) {
+    Battery12vHealth.good => (
+      seeded(Colors.green).primaryContainer,
+      seeded(Colors.green).onPrimaryContainer,
+    ),
+    Battery12vHealth.fair => (
+      seeded(Colors.amber).primaryContainer,
+      seeded(Colors.amber).onPrimaryContainer,
+    ),
+    Battery12vHealth.poor => (colors.errorContainer, colors.onErrorContainer),
+  };
 }

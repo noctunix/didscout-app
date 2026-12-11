@@ -625,8 +625,9 @@ void main() {
     testWidgets('a tile without a value says it was not read', (tester) async {
       await pumpPage(tester);
 
-      // Seven tiles: only one of the two charging power tiles at a time.
-      expect(find.text('Not read'), findsNWidgets(7));
+      // Seven reading tiles (only one of the two charging power tiles at a
+      // time) plus the 12 V battery tile.
+      expect(find.text('Not read'), findsNWidgets(8));
       expect(labelled(tester, 'Odometer, not read'), isTrue);
 
       await openTile(tester, 'Inside temp.');

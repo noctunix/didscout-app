@@ -125,7 +125,10 @@ void main() {
       expect(find.text('15.1 V'), findsOneWidget);
       expect(find.text('charging · 95 %'), findsOneWidget);
       expect(find.text('Good'), findsOneWidget);
-      expect(cardColor(tester), colorsOf(tester).primaryContainer);
+      expect(
+        cardColor(tester),
+        battery12vHealthColors(Battery12vHealth.good, colorsOf(tester)).$1,
+      );
       expect(
         find.bySemanticsLabel(
           '12 V battery, 15.1 volts, charging, state of charge 95 percent, '
@@ -152,7 +155,10 @@ void main() {
       );
       expect(find.text('resting · 60 %'), findsOneWidget);
       expect(find.text('Fair'), findsOneWidget);
-      expect(cardColor(tester), colorsOf(tester).tertiaryContainer);
+      expect(
+        cardColor(tester),
+        battery12vHealthColors(Battery12vHealth.fair, colorsOf(tester)).$1,
+      );
 
       await pumpTiles(
         tester,
