@@ -397,6 +397,7 @@ class _RecordingPageState extends State<RecordingPage> {
                         in _controller.liveInfo.tyreValues.entries)
                       key: value.at,
                   },
+                  battery12v: _controller.liveInfo.battery12v,
                   lastEntries: lastReadings,
                   phase: _controller.markers.currentPhase,
                   due: {for (final prompt in prompts) prompt.quantity},

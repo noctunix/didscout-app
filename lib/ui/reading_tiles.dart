@@ -29,9 +29,9 @@ String describeAge(Duration age) {
   return '${age.inHours} h ago';
 }
 
-/// The reading tiles in rows of two. Each shows its quantity's live
-/// vehicle value, else the owner's last entry with its age, and opens the
-/// entry sheet when tapped.
+/// The reading tiles in rows of two, followed by the [Battery12vTile].
+/// Each reading tile shows its quantity's live vehicle value, else the
+/// owner's last entry with its age, and opens the entry sheet when tapped.
 class ReadingTiles extends StatelessWidget {
   const ReadingTiles({
     super.key,
@@ -43,6 +43,7 @@ class ReadingTiles extends StatelessWidget {
     required this.now,
     required this.onTap,
     this.socMeasured = false,
+    this.battery12v,
   });
 
   /// The vehicle's own live value per quantity, where it has one; the
@@ -57,6 +58,9 @@ class ReadingTiles extends StatelessWidget {
   /// Whether the live state of charge is read from the battery management
   /// rather than estimated.
   final bool socMeasured;
+
+  /// The 12 V battery state last read, see [Battery12vTile.sample].
+  final ({Battery12vReading reading, DateTime at})? battery12v;
 
   /// Each quantity's most recent reading.
   final Map<ReadingQuantity, ReadingMarker> lastEntries;
@@ -85,18 +89,18 @@ class ReadingTiles extends StatelessWidget {
     onTap: () => onTap(quantity),
   );
 
-  List<Widget> _rows(List<ReadingQuantity> quantities) => [
-    for (var i = 0; i < quantities.length; i += 2) ...[
+  List<Widget> _rows(List<Widget> tiles) => [
+    for (var i = 0; i < tiles.length; i += 2) ...[
       if (i > 0) const SizedBox(height: 12),
       IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: _tile(quantities[i])),
+            Expanded(child: tiles[i]),
             const SizedBox(width: 12),
             Expanded(
-              child: i + 1 < quantities.length
-                  ? _tile(quantities[i + 1])
+              child: i + 1 < tiles.length
+                  ? tiles[i + 1]
                   : const SizedBox.shrink(),
             ),
           ],
@@ -108,7 +112,10 @@ class ReadingTiles extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      ..._rows(_tileQuantities(phase)),
+      ..._rows([
+        for (final quantity in _tileQuantities(phase)) _tile(quantity),
+        Battery12vTile(sample: battery12v, now: now),
+      ]),
       if (phase == MarkerPhase.drive || phase == MarkerPhase.stand) ...[
         const SizedBox(height: 16),
         Align(
@@ -122,7 +129,7 @@ class ReadingTiles extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        ..._rows(tyreQuantities),
+        ..._rows([for (final quantity in tyreQuantities) _tile(quantity)]),
       ],
     ],
   );
@@ -330,6 +337,151 @@ class _ReadingTile extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A [Battery12vTile] sample older than this, three missed one-minute
+/// reads, is shown greyed with its age.
+const Duration _battery12vStaleAfter = Duration(minutes: 3);
+
+/// The 12 V battery's voltage, current direction and state of charge,
+/// tinted by [battery12vHealth], with the health also in words for those
+/// who cannot tell the tints apart. Display-only: there is nothing to
+/// enter for it.
+class Battery12vTile extends StatelessWidget {
+  /// Creates the tile for [sample], aged against [now].
+  const Battery12vTile({super.key, required this.sample, required this.now});
+
+  /// The latest reading with the time it was received; null before the
+  /// first one.
+  final ({Battery12vReading reading, DateTime at})? sample;
+
+  /// The time the sample's age is measured against.
+  final DateTime now;
+
+  static const String _label = '12 V battery';
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final String number;
+    final String? detail;
+    final String status;
+    final IconData? icon;
+    final String spoken;
+    final Color background;
+    final Color foreground;
+    switch (sample) {
+      case null:
+        number = '—';
+        detail = null;
+        status = 'Not read';
+        icon = null;
+        spoken = 'not read';
+        background = colors.surfaceContainerHighest;
+        foreground = colors.onSurfaceVariant;
+      case (:final reading, :final at):
+        final health = battery12vHealth(reading);
+        final age = now.difference(at);
+        final stale = age > _battery12vStaleAfter;
+        final healthWord = switch (health) {
+          Battery12vHealth.good => 'Good',
+          Battery12vHealth.fair => 'Fair',
+          Battery12vHealth.poor => 'Poor',
+        };
+        number = reading.voltageV.toStringAsFixed(1);
+        detail = '${reading.flow.name} · ${reading.socPercent} %';
+        status = stale ? '$healthWord, ${describeAge(age)}' : healthWord;
+        icon = switch (health) {
+          Battery12vHealth.good => Icons.check_circle_outline,
+          Battery12vHealth.fair => Icons.error_outline,
+          Battery12vHealth.poor => Icons.warning_amber,
+        };
+        spoken =
+            '$number volts, ${reading.flow.name}, state of charge '
+            '${reading.socPercent} percent, health ${healthWord.toLowerCase()}'
+            '${stale ? ', read ${describeAge(age)}' : ''}';
+        (background, foreground) = stale
+            ? (colors.surfaceContainerHighest, colors.onSurfaceVariant)
+            : switch (health) {
+                Battery12vHealth.good => (
+                  colors.primaryContainer,
+                  colors.onPrimaryContainer,
+                ),
+                Battery12vHealth.fair => (
+                  colors.tertiaryContainer,
+                  colors.onTertiaryContainer,
+                ),
+                Battery12vHealth.poor => (
+                  colors.errorContainer,
+                  colors.onErrorContainer,
+                ),
+              };
+    }
+    final smallStyle = textTheme.bodySmall?.copyWith(color: foreground);
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: '$_label, $spoken',
+      child: Tooltip(
+        message: 'Gateway DID 2AF7, unverified layout',
+        child: Card.filled(
+          margin: EdgeInsets.zero,
+          color: background,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _label,
+                  style: textTheme.labelLarge?.copyWith(color: foreground),
+                ),
+                const SizedBox(height: 4),
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: number,
+                        style: textTheme.titleLarge?.copyWith(
+                          color: foreground,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (sample != null)
+                        TextSpan(
+                          text: ' V',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: foreground,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (detail != null) ...[
+                  const SizedBox(height: 4),
+                  Text(detail, style: smallStyle),
+                ],
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    if (icon != null) ...[
+                      Icon(icon, size: 16, color: foreground),
+                      const SizedBox(width: 4),
+                    ],
+                    Flexible(child: Text(status, style: smallStyle)),
+                  ],
+                ),
+              ],
             ),
           ),
         ),

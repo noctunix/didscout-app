@@ -420,6 +420,37 @@ Battery12vReading? decodeBattery12v(Uint8List payload) {
   );
 }
 
+/// How healthy a [Battery12vReading] looks, see [battery12vHealth].
+enum Battery12vHealth { good, fair, poor }
+
+/// Above this voltage the battery is overcharged, whatever the current.
+const double _battery12vOvervoltageV = 15.5;
+
+/// The DC/DC converter charges at about 13.5-15.3 V; less while charging
+/// means it is not keeping up.
+const double _battery12vChargingGoodV = 13.2;
+
+/// Lead-acid open-circuit voltages for about 75 % and 25 % charge; the
+/// battery's chemistry is unconfirmed, so they are a starting point.
+const double _battery12vRestingGoodV = 12.4;
+const double _battery12vRestingFairV = 12.0;
+
+/// Rates [reading]: [Battery12vHealth.poor] above 15.5 V; while charging,
+/// [Battery12vHealth.good] from 13.2 V, else [Battery12vHealth.fair];
+/// otherwise good from 12.4 V, fair from 12.0 V, poor below.
+Battery12vHealth battery12vHealth(Battery12vReading reading) {
+  final voltage = reading.voltageV;
+  if (voltage > _battery12vOvervoltageV) return Battery12vHealth.poor;
+  if (reading.flow == Battery12vFlow.charging) {
+    return voltage >= _battery12vChargingGoodV
+        ? Battery12vHealth.good
+        : Battery12vHealth.fair;
+  }
+  if (voltage >= _battery12vRestingGoodV) return Battery12vHealth.good;
+  if (voltage >= _battery12vRestingFairV) return Battery12vHealth.fair;
+  return Battery12vHealth.poor;
+}
+
 /// The state of charge the vehicle displays for the battery management's
 /// exact [percent]: rounded up, clamped to 0-100.
 int displaySocPercent(double percent) => percent.ceil().clamp(0, 100);

@@ -250,6 +250,39 @@ void main() {
     });
   });
 
+  group('battery12vHealth', () {
+    Battery12vHealth health(double voltageV, double currentA) =>
+        battery12vHealth(
+          Battery12vReading(
+            voltageV: voltageV,
+            currentA: currentA,
+            socPercent: 80,
+          ),
+        );
+
+    test('above 15.5 V is poor in any state', () {
+      expect(health(15.5, 1), Battery12vHealth.good);
+      expect(health(15.501, 1), Battery12vHealth.poor);
+      expect(health(15.6, 0), Battery12vHealth.poor);
+    });
+
+    test('while charging, good from 13.2 V, fair below', () {
+      expect(health(13.2, 0.913), Battery12vHealth.good);
+      expect(health(13.199, 0.913), Battery12vHealth.fair);
+      expect(health(12.0, 0.913), Battery12vHealth.fair);
+    });
+
+    test('resting or discharging: good from 12.4 V, fair from 12.0 V', () {
+      for (final current in [0.2, 0.0, -0.211]) {
+        expect(health(13.0, current), Battery12vHealth.good);
+        expect(health(12.4, current), Battery12vHealth.good);
+        expect(health(12.399, current), Battery12vHealth.fair);
+        expect(health(12.0, current), Battery12vHealth.fair);
+        expect(health(11.999, current), Battery12vHealth.poor);
+      }
+    });
+  });
+
   group('estimateChargePowerMaxKw', () {
     test('uint16 at byte 0, times 0.2115 minus 11.9, rounded', () {
       // 300 (0x012C) * 0.2115 - 11.9 = 51.55.
