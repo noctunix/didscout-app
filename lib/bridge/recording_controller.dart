@@ -110,6 +110,12 @@ const String _bmsResponseHeader = '17FE007B';
 /// negligible load.
 const int _battery12vIntervalMs = 60000;
 const String _battery12vSignalId = 'module6_222af7';
+const String _battery12vCommand = '222AF7';
+
+/// How long an on-demand 12 V read ([RecordingController.readBattery12vNow])
+/// counts as pending without an answer; a read the adapter dropped (a
+/// session reset discards the queue) must not block the next tap forever.
+const Duration _battery12vRequestTimeout = Duration(seconds: 15);
 
 /// The tyre pressure monitor. The vehicle only updates its tyre data above
 /// about 25 km/h; below that the reads answer NO DATA. The ECU also only
@@ -281,7 +287,7 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
   ),
   _battery12vSignalId: _LiveSignalSpec(
     'module6',
-    '222AF7',
+    _battery12vCommand,
     _module6ResponseHeader,
     _battery12vIntervalMs,
   ),
@@ -474,6 +480,9 @@ class RecordingController extends ChangeNotifier {
 
   /// The latest 12 V battery state, kept when a later read fails.
   ({Battery12vReading reading, DateTime at})? _battery12vHeld;
+
+  /// When [readBattery12vNow] queued the read still awaiting its answer.
+  DateTime? _battery12vRequestedAt;
 
   BridgeReadExecutor? _discoveryExecutor;
   DiscoveryEngine? _discoveryEngine;
@@ -1582,9 +1591,50 @@ class RecordingController extends ChangeNotifier {
     _oneShotEventsAttached = true;
   }
 
+  /// Whether a [readBattery12vNow] read is queued and has not been
+  /// answered yet.
+  bool get battery12vReadPending {
+    final requestedAt = _battery12vRequestedAt;
+    return requestedAt != null &&
+        _now().difference(requestedAt) < _battery12vRequestTimeout;
+  }
+
+  /// Queues one read of the 12 V battery DID ahead of the discovery
+  /// backlog, so its tile need not wait for the next one-minute step. A
+  /// no-op outside a recording or while such a read is still pending; a
+  /// read the bridge refuses (queue full, recording just ended) leaves
+  /// nothing pending.
+  Future<void> readBattery12vNow() async {
+    if (_phase != RecordingPhase.recording || battery12vReadPending) return;
+    _battery12vRequestedAt = _now();
+    notifyListeners();
+    try {
+      final result = await _bridge.enqueueOneShot(const [], [
+        ObdStepMessage(
+          signalId: _battery12vSignalId,
+          moduleId: 'module6',
+          command: _battery12vCommand,
+          responseHeader: _module6ResponseHeader,
+          intervalMs: 0,
+          priority: true,
+        ),
+      ]);
+      if (result == ObdOneShotEnqueueResultMessage.accepted) return;
+    } catch (_) {
+      // No link or no recording: there is nothing to wait for.
+    }
+    _battery12vRequestedAt = null;
+    notifyListeners();
+  }
+
   void _handleOneShotResult(ObdSignalExchangeMessage result) {
     if (_tyresFollowUps.containsKey(result.signalId)) {
       _holdTyreExchange(result);
+    } else if (result.signalId == _battery12vSignalId &&
+        _battery12vRequestedAt != null) {
+      _battery12vRequestedAt = null;
+      _holdBattery12vExchange(result);
+      unawaited(_pollLiveState());
     } else {
       _discoveryExecutor?.deliverOneShotResult(result);
     }
@@ -1608,6 +1658,38 @@ class RecordingController extends ChangeNotifier {
     final at = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
     _tyreHeld[tyre.pressure] = (value: tyre.pressureBar, at: at);
     _tyreHeld[tyre.temp] = (value: tyre.tempC, at: at);
+  }
+
+  /// Keeps the 12 V battery state [exchange] (a one-shot reply) carries,
+  /// see [_holdBattery12v]; anything but a valid reply changes nothing.
+  void _holdBattery12vExchange(ObdSignalExchangeMessage exchange) {
+    final raw = exchange.rawResponseText;
+    final receivedAtEpochMs = exchange.receivedAtEpochMs;
+    if (exchange.transport != ObdTransportStatusMessage.ok ||
+        raw == null ||
+        receivedAtEpochMs == null) {
+      return;
+    }
+    final payload = decodePositivePayload(
+      _battery12vCommand,
+      raw,
+      _module6ResponseHeader,
+    );
+    final reading = payload == null ? null : decodeBattery12v(payload);
+    if (reading == null) return;
+    _holdBattery12v(
+      reading,
+      DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs),
+    );
+  }
+
+  /// Holds [reading], received [at], unless the one already held is newer:
+  /// the recurring step's latest sample can be older than an on-demand
+  /// read's.
+  void _holdBattery12v(Battery12vReading reading, DateTime at) {
+    final held = _battery12vHeld;
+    if (held != null && held.at.isAfter(at)) return;
+    _battery12vHeld = (reading: reading, at: at);
   }
 
   /// Looks for a new answer to the recurring tyre probe and, when the ECU
@@ -1955,6 +2037,7 @@ class RecordingController extends ChangeNotifier {
     }
     _tyreHeld.clear();
     _battery12vHeld = null;
+    _battery12vRequestedAt = null;
     _tyreProbeSeenAtEpochMs = null;
     if (discoveryState != null) {
       try {
@@ -2071,7 +2154,7 @@ class RecordingController extends ChangeNotifier {
             chargePowerMaxEstimateKw = estimateChargePowerMaxKw(payload);
           case _battery12vSignalId:
             if (decodeBattery12v(payload) case final reading?) {
-              _battery12vHeld = (reading: reading, at: receivedAt);
+              _holdBattery12v(reading, receivedAt);
             }
         }
       }

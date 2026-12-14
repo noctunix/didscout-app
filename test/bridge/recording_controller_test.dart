@@ -833,6 +833,107 @@ void main() {
         await controller.stop();
       },
     );
+
+    group('12 V battery read on demand', () {
+      ObdSignalExchangeMessage battery12v({
+        required String voltageHex,
+        required DateTime receivedAt,
+        ObdTransportStatusMessage transport = ObdTransportStatusMessage.ok,
+      }) => ObdSignalExchangeMessage(
+        signalId: 'module6_222af7',
+        transport: transport,
+        rawResponseText:
+            '77A 10 0B 62 2A F7 $voltageHex 00\n'
+            '77A 21 00 03 91 00 5F',
+        receivedAtEpochMs: receivedAt.millisecondsSinceEpoch,
+      );
+
+      test('queues one priority read of 2AF7 on the gateway and stays '
+          'pending until it is answered', () async {
+        fakeNative.liveStateResult = liveState();
+        await startAndPoll();
+
+        await controller.readBattery12vNow();
+        await controller.readBattery12vNow();
+
+        final (modules, steps) = fakeNative.enqueued.single;
+        expect(modules, isEmpty);
+        final step = steps.single;
+        expect(step.signalId, 'module6_222af7');
+        expect(step.moduleId, 'module6');
+        expect(step.command, '222AF7');
+        expect(step.responseHeader, '77A');
+        expect(step.priority, isTrue);
+        expect(controller.battery12vReadPending, isTrue);
+
+        await controller.stop();
+      });
+
+      test('the answer is shown at once, and an older recurring sample '
+          'does not replace it', () async {
+        // 0x2B43 = 11075 mV + 4 V; 0x2000 = 8192 mV + 4 V.
+        fakeNative.liveStateResult = ObdLiveStateMessage(
+          link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+          timebaseId: 't1',
+          exchanges: [
+            battery12v(
+              voltageHex: '20 00',
+              receivedAt: now.subtract(const Duration(seconds: 50)),
+            ),
+          ],
+        );
+        await startAndPoll();
+        await controller.readBattery12vNow();
+
+        controller.deliverOneShotResultForTesting(
+          battery12v(voltageHex: '2B 43', receivedAt: now),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        final battery = controller.liveInfo.battery12v!;
+        expect(battery.reading.voltageV, closeTo(15.075, 1e-9));
+        expect(battery.at.isAtSameMomentAs(now), isTrue);
+        expect(controller.battery12vReadPending, isFalse);
+
+        await controller.stop();
+      });
+
+      test('a failed read clears the pending state and keeps the held '
+          'value', () async {
+        final readAt = now.subtract(const Duration(seconds: 50));
+        fakeNative.liveStateResult = ObdLiveStateMessage(
+          link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+          timebaseId: 't1',
+          exchanges: [battery12v(voltageHex: '2B 43', receivedAt: readAt)],
+        );
+        await startAndPoll();
+        await controller.readBattery12vNow();
+
+        controller.deliverOneShotResultForTesting(
+          battery12v(
+            voltageHex: '20 00',
+            receivedAt: now,
+            transport: ObdTransportStatusMessage.timeout,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(controller.battery12vReadPending, isFalse);
+        expect(
+          controller.liveInfo.battery12v!.at.isAtSameMomentAs(readAt),
+          isTrue,
+        );
+
+        await controller.stop();
+      });
+
+      test('outside a recording nothing is queued', () async {
+        await controller.readBattery12vNow();
+
+        expect(fakeNative.enqueued, isEmpty);
+        expect(controller.battery12vReadPending, isFalse);
+      });
+    });
   });
 
   group('battery management state of charge', () {

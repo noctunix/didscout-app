@@ -44,6 +44,8 @@ class ReadingTiles extends StatelessWidget {
     required this.onTap,
     this.socMeasured = false,
     this.battery12v,
+    this.battery12vReading = false,
+    this.onBattery12vTap,
   });
 
   /// The vehicle's own live value per quantity, where it has one; the
@@ -61,6 +63,12 @@ class ReadingTiles extends StatelessWidget {
 
   /// The 12 V battery state last read, see [Battery12vTile.sample].
   final ({Battery12vReading reading, DateTime at})? battery12v;
+
+  /// See [Battery12vTile.reading].
+  final bool battery12vReading;
+
+  /// See [Battery12vTile.onTap].
+  final VoidCallback? onBattery12vTap;
 
   /// Each quantity's most recent reading.
   final Map<ReadingQuantity, ReadingMarker> lastEntries;
@@ -114,7 +122,12 @@ class ReadingTiles extends StatelessWidget {
     children: [
       ..._rows([
         for (final quantity in _tileQuantities(phase)) _tile(quantity),
-        Battery12vTile(sample: battery12v, now: now),
+        Battery12vTile(
+          sample: battery12v,
+          now: now,
+          reading: battery12vReading,
+          onTap: onBattery12vTap,
+        ),
       ]),
       if (phase == MarkerPhase.drive || phase == MarkerPhase.stand) ...[
         const SizedBox(height: 16),
@@ -351,11 +364,17 @@ const Duration _battery12vStaleAfter = Duration(minutes: 3);
 
 /// The 12 V battery's voltage, current direction and state of charge,
 /// tinted by [battery12vHealth], with the health also in words for those
-/// who cannot tell the tints apart. Display-only: there is nothing to
-/// enter for it.
+/// who cannot tell the tints apart. There is nothing to enter for it; a
+/// tap asks for a fresh read instead.
 class Battery12vTile extends StatelessWidget {
   /// Creates the tile for [sample], aged against [now].
-  const Battery12vTile({super.key, required this.sample, required this.now});
+  const Battery12vTile({
+    super.key,
+    required this.sample,
+    required this.now,
+    this.reading = false,
+    this.onTap,
+  });
 
   /// The latest reading with the time it was received; null before the
   /// first one.
@@ -363,6 +382,12 @@ class Battery12vTile extends StatelessWidget {
 
   /// The time the sample's age is measured against.
   final DateTime now;
+
+  /// Whether a read asked for by a tap is still on its way.
+  final bool reading;
+
+  /// Asks for a fresh read; null where none can be made (no recording).
+  final VoidCallback? onTap;
 
   static const String _label = '12 V battery';
 
@@ -412,63 +437,86 @@ class Battery12vTile extends StatelessWidget {
             : battery12vHealthColors(health, colors);
     }
     final smallStyle = textTheme.bodySmall?.copyWith(color: foreground);
+    final tap = reading ? null : onTap;
     return Semantics(
       container: true,
+      button: onTap != null,
       excludeSemantics: true,
-      label: '$_label, $spoken',
+      label: '$_label, $spoken${reading ? ', reading' : ''}',
+      // excludeSemantics also drops the InkWell's own tap action.
+      onTap: tap,
+      onTapHint: tap == null ? null : 'read now',
       child: Tooltip(
         message: 'Gateway DID 2AF7, unverified layout',
         child: Card.filled(
           margin: EdgeInsets.zero,
+          clipBehavior: Clip.antiAlias,
           color: background,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _label,
-                  style: textTheme.labelLarge?.copyWith(color: foreground),
-                ),
-                const SizedBox(height: 4),
-                Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: number,
-                        style: textTheme.titleLarge?.copyWith(
-                          color: foreground,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      if (sample != null)
+          child: InkWell(
+            onTap: tap,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _label,
+                    style: textTheme.labelLarge?.copyWith(color: foreground),
+                  ),
+                  const SizedBox(height: 4),
+                  Text.rich(
+                    TextSpan(
+                      children: [
                         TextSpan(
-                          text: ' V',
-                          style: textTheme.bodyMedium?.copyWith(
+                          text: number,
+                          style: textTheme.titleLarge?.copyWith(
+                            color: foreground,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        if (sample != null)
+                          TextSpan(
+                            text: ' V',
+                            style: textTheme.bodyMedium?.copyWith(
+                              color: foreground,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (detail != null) ...[
+                    const SizedBox(height: 4),
+                    Text(detail, style: smallStyle),
+                  ],
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      if (reading) ...[
+                        SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
                             color: foreground,
                           ),
                         ),
+                        const SizedBox(width: 4),
+                      ] else if (icon != null) ...[
+                        Icon(icon, size: 16, color: foreground),
+                        const SizedBox(width: 4),
+                      ],
+                      Flexible(
+                        child: Text(
+                          reading ? 'Reading…' : status,
+                          style: smallStyle,
+                        ),
+                      ),
                     ],
                   ),
-                ),
-                if (detail != null) ...[
-                  const SizedBox(height: 4),
-                  Text(detail, style: smallStyle),
                 ],
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    if (icon != null) ...[
-                      Icon(icon, size: 16, color: foreground),
-                      const SizedBox(width: 4),
-                    ],
-                    Flexible(child: Text(status, style: smallStyle)),
-                  ],
-                ),
-              ],
+              ),
             ),
           ),
         ),

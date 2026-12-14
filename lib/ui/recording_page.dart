@@ -398,6 +398,10 @@ class _RecordingPageState extends State<RecordingPage> {
                       key: value.at,
                   },
                   battery12v: _controller.liveInfo.battery12v,
+                  battery12vReading: _controller.battery12vReadPending,
+                  onBattery12vTap: _controller.phase == RecordingPhase.recording
+                      ? () => unawaited(_controller.readBattery12vNow())
+                      : null,
                   lastEntries: lastReadings,
                   phase: _controller.markers.currentPhase,
                   due: {for (final prompt in prompts) prompt.quantity},

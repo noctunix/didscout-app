@@ -15,6 +15,8 @@ void main() {
     Map<ReadingQuantity, DateTime> liveReadAt = const {},
     bool socMeasured = false,
     ({Battery12vReading reading, DateTime at})? battery12v,
+    bool battery12vReading = false,
+    VoidCallback? onBattery12vTap,
     ThemeData? theme,
   }) => tester.pumpWidget(
     MaterialApp(
@@ -26,6 +28,8 @@ void main() {
             liveReadAt: liveReadAt,
             socMeasured: socMeasured,
             battery12v: battery12v,
+            battery12vReading: battery12vReading,
+            onBattery12vTap: onBattery12vTap,
             lastEntries: const {},
             phase: MarkerPhase.stand,
             due: const {},
@@ -212,6 +216,47 @@ void main() {
 
       expect(find.byType(Battery12vTile), findsOneWidget);
       expect(find.bySemanticsLabel('12 V battery, not read'), findsOneWidget);
+      semantics.dispose();
+    });
+
+    testWidgets('a tap asks for a fresh read', (tester) async {
+      var taps = 0;
+      await pumpTiles(tester, onBattery12vTap: () => taps++);
+
+      await tester.tap(find.byType(Battery12vTile));
+
+      expect(taps, 1);
+    });
+
+    testWidgets('while a read is on its way the tile says so and ignores '
+        'taps', (tester) async {
+      final semantics = tester.ensureSemantics();
+      var taps = 0;
+      await pumpTiles(
+        tester,
+        battery12v: (
+          reading: const Battery12vReading(
+            voltageV: 12.6,
+            currentA: 0,
+            socPercent: 80,
+          ),
+          at: now.subtract(const Duration(minutes: 5)),
+        ),
+        battery12vReading: true,
+        onBattery12vTap: () => taps++,
+      );
+
+      await tester.tap(find.byType(Battery12vTile));
+
+      expect(taps, 0);
+      expect(find.text('Reading…'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          '12 V battery, 12.6 volts, resting, state of charge 80 percent, '
+          'health good, read 5 min ago, reading',
+        ),
+        findsOneWidget,
+      );
       semantics.dispose();
     });
   });
