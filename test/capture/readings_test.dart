@@ -476,6 +476,33 @@ void main() {
     });
   });
 
+  group('motor and charger DIDs', () {
+    test('1050 is uint16 big-endian rpm', () {
+      expect(decodeRearMotorRpm(Uint8List.fromList([0x20, 0xCB])), 8395);
+      expect(decodeRearMotorRpm(Uint8List(1)), isNull);
+    });
+
+    test('0364 is int16 big-endian, negative above 0x7FFF', () {
+      expect(decodeRearMotorTorqueRaw(Uint8List.fromList([0x01, 0x2C])), 300);
+      expect(decodeRearMotorTorqueRaw(Uint8List.fromList([0xFF, 0x38])), -200);
+      expect(decodeRearMotorTorqueRaw(Uint8List(1)), isNull);
+    });
+
+    test('086D is uint32 big-endian hundredths of a km', () {
+      // 1234567 hundredths.
+      expect(
+        decodeFrontMotorDistanceKm(Uint8List.fromList([0, 0x12, 0xD6, 0x87])),
+        12345.67,
+      );
+      expect(decodeFrontMotorDistanceKm(Uint8List(3)), isNull);
+    });
+
+    test('2008 is byte 1 in tenths of a volt', () {
+      expect(decodeHcp1SupplyVoltageV(Uint8List.fromList([0, 149])), 14.9);
+      expect(decodeHcp1SupplyVoltageV(Uint8List.fromList([149])), isNull);
+    });
+  });
+
   group('battery management state of charge', () {
     Uint8List word(int raw, {int at = 0, int length = 2}) {
       final bytes = Uint8List(length);

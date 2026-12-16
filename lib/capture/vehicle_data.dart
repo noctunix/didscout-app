@@ -38,6 +38,10 @@ abstract final class VehicleSignalIds {
   static const cellVoltageMin = 'vag29-7B_221e34';
   static const cellSocMax = 'vag29-7B_221e2c';
   static const cellSocMin = 'vag29-7B_221e2d';
+  static const rearMotorRpm = 'motor-rear_221050';
+  static const rearMotorTorque = 'motor-rear_220364';
+  static const frontMotorDistance = 'motor-front_22086d';
+  static const hcp1Voltage = 'hcp1_222008';
 }
 
 /// The last positive payload of one live signal and when it was received.
@@ -279,6 +283,30 @@ List<VehicleDataGroup> buildVehicleData({
         decode: decodeOutsideTempC,
         format: (v) => '$v °C',
       ),
+      b.signal<int>(
+        VehicleSignalIds.rearMotorRpm,
+        label: 'Rear motor speed',
+        confidence: VehicleDataConfidence.candidate,
+        source: 'ECU 06 1050',
+        decode: decodeRearMotorRpm,
+        format: (v) => '$v rpm',
+      ),
+      b.signal<int>(
+        VehicleSignalIds.rearMotorTorque,
+        label: 'Rear motor torque (raw)',
+        confidence: VehicleDataConfidence.candidate,
+        source: 'ECU 06 0364',
+        decode: decodeRearMotorTorqueRaw,
+        format: (v) => '$v',
+      ),
+      b.signal<double>(
+        VehicleSignalIds.frontMotorDistance,
+        label: 'Distance, front motor',
+        confidence: VehicleDataConfidence.plausible,
+        source: 'ECU 07 086D',
+        decode: decodeFrontMotorDistanceKm,
+        format: (v) => '${_fixed(v, 2)} km',
+      ),
     ]),
     VehicleDataGroup('HV battery', [
       b.signal<double>(
@@ -466,7 +494,17 @@ List<VehicleDataGroup> buildVehicleData({
         format: (v) => '${_signed(v / 3600, 1)} Ah',
       ),
     ]),
-    VehicleDataGroup('12 V battery', b.battery12v(info.battery12v)),
+    VehicleDataGroup('12 V battery', [
+      ...b.battery12v(info.battery12v),
+      b.signal<double>(
+        VehicleSignalIds.hcp1Voltage,
+        label: 'Voltage, HCP1',
+        confidence: VehicleDataConfidence.candidate,
+        source: 'HCP1 2008',
+        decode: decodeHcp1SupplyVoltageV,
+        format: (v) => '${_fixed(v, 1)} V',
+      ),
+    ]),
     VehicleDataGroup('Tyres', [
       for (final quantity in tyreQuantities) _tyreRow(quantity, info),
     ]),

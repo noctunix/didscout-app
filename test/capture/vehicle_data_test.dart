@@ -165,9 +165,18 @@ void main() {
       );
       expect(
         [for (final r in groups[0].rows) r.label],
-        ['Speed', 'Odometer', 'HV current', 'HV power', 'Outside temp.'],
+        [
+          'Speed',
+          'Odometer',
+          'HV current',
+          'HV power',
+          'Outside temp.',
+          'Rear motor speed',
+          'Rear motor torque (raw)',
+          'Distance, front motor',
+        ],
       );
-      expect(groups[3].rows, hasLength(3));
+      expect(groups[3].rows, hasLength(4));
       expect(groups[4].rows, hasLength(8));
     });
 
@@ -496,6 +505,39 @@ void main() {
         row(build(snapshot, now: after(26)), 'Drive', 'HV current').stale,
         isTrue,
       );
+    });
+
+    test('motor and charger rows decode their DIDs', () {
+      final groups = build(
+        snapshotOf({
+          VehicleSignalIds.rearMotorRpm: u16s([8395]),
+          VehicleSignalIds.rearMotorTorque: u16s([0xFF38]),
+          // 1234567 hundredths of a km.
+          VehicleSignalIds.frontMotorDistance: u32(1234567),
+          // Byte 1 is 149 tenths of a volt.
+          VehicleSignalIds.hcp1Voltage: Uint8List.fromList([0, 149]),
+        }),
+      );
+
+      final rpm = row(groups, 'Drive', 'Rear motor speed');
+      expect(rpm.valueText, '8395 rpm');
+      expect(rpm.confidence, VehicleDataConfidence.candidate);
+      final torque = row(groups, 'Drive', 'Rear motor torque (raw)');
+      expect(torque.valueText, '-200');
+      expect(torque.confidence, VehicleDataConfidence.candidate);
+      final distance = row(groups, 'Drive', 'Distance, front motor');
+      expect(distance.valueText, '12345.67 km');
+      expect(distance.confidence, VehicleDataConfidence.plausible);
+      final hcp1 = row(groups, '12 V battery', 'Voltage, HCP1');
+      expect(hcp1.valueText, '14.9 V');
+      expect(hcp1.confidence, VehicleDataConfidence.candidate);
+    });
+
+    test('motor and charger rows are unread before their first sample', () {
+      final groups = build(VehicleDataSnapshot.empty);
+
+      expect(row(groups, 'Drive', 'Rear motor speed').valueText, isNull);
+      expect(row(groups, '12 V battery', 'Voltage, HCP1').valueText, isNull);
     });
 
     test('12 V rows come from the held reading and stale by its interval', () {

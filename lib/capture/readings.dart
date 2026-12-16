@@ -530,6 +530,34 @@ int? decodeBmsCellSocPercent(Uint8List payload) {
   return payload[0];
 }
 
+/// Decodes a `221050` (rear motor `18DA06F1`) positive payload: the motor
+/// speed as uint16 big-endian at byte 0, in rpm.
+int? decodeRearMotorRpm(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return ByteData.sublistView(payload).getUint16(0);
+}
+
+/// Decodes a `220364` (rear motor `18DA06F1`) positive payload: the motor
+/// torque as int16 big-endian at byte 0, raw; its scale is unknown.
+int? decodeRearMotorTorqueRaw(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return ByteData.sublistView(payload).getInt16(0);
+}
+
+/// Decodes a `22086D` (front motor `18DA07F1`) positive payload: a
+/// distance as uint32 big-endian at byte 0 times 0.01, in km.
+double? decodeFrontMotorDistanceKm(Uint8List payload) {
+  if (payload.length < 4) return null;
+  return ByteData.sublistView(payload).getUint32(0) / 100;
+}
+
+/// Decodes a `222008` (`HCP1` `18DA0FF1`) positive payload: the supply
+/// voltage as byte 1 times 0.1, in V.
+double? decodeHcp1SupplyVoltageV(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return payload[1] / 10;
+}
+
 /// Which way current flows through the 12 V battery.
 enum Battery12vFlow { charging, resting, discharging }
 
