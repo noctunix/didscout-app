@@ -803,6 +803,10 @@ class RecordingController extends ChangeNotifier {
   /// after its recording ended is recognised.
   int _onDemandEpoch = 0;
 
+  /// Set while [stop] awaits the teardown, during which [phase] still
+  /// reads [RecordingPhase.recording].
+  bool _stopInFlight = false;
+
   /// The ids of the modules the running recording's sidecar names.
   Set<String>? _sidecarModuleIds;
 
@@ -1855,7 +1859,12 @@ class RecordingController extends ChangeNotifier {
       return;
     }
     _stopTicking();
-    await _teardownDiscovery();
+    _stopInFlight = true;
+    try {
+      await _teardownDiscovery();
+    } finally {
+      _stopInFlight = false;
+    }
     _setPhase(RecordingPhase.stopping);
     try {
       await _bridge.stopRecording(sessionId);
@@ -2034,9 +2043,11 @@ class RecordingController extends ChangeNotifier {
   /// starts them.
   ///
   /// Does not notify listeners before it returns, so it may be called from
-  /// a widget's `dispose` or a post-frame callback. Throws nothing: a read
-  /// the bridge refuses is dropped.
+  /// a widget's `dispose` or a post-frame callback. Does nothing once the
+  /// controller is disposed. Throws nothing: a read the bridge refuses is
+  /// dropped.
   void setVehicleDataVisible(bool visible) {
+    if (_disposed) return;
     _vehicleDataVisible = visible;
     _syncVehicleDataReads();
   }
@@ -2061,7 +2072,7 @@ class RecordingController extends ChangeNotifier {
   /// just not waited for, and are tried again on the next tick of the
   /// timer of [setVehicleDataVisible], if that timer runs.
   Future<void> refreshVehicleData() {
-    if (_phase != RecordingPhase.recording) return Future.value();
+    if (!_vehicleDataReadsAllowed) return Future.value();
     if (_vehicleDataRefresh case final pending?) return pending.done.future;
     final refresh = _VehicleDataRefresh({..._onDemandSignals.keys});
     refresh.timeout = Timer(
@@ -2075,8 +2086,14 @@ class RecordingController extends ChangeNotifier {
     return refresh.done.future;
   }
 
+  /// Whether on-demand reads may be queued: a disposed controller must
+  /// arm no timer, and reads queued while [stop] tears the recording down
+  /// would outlive the state that tracks them.
+  bool get _vehicleDataReadsAllowed =>
+      !_disposed && !_stopInFlight && _phase == RecordingPhase.recording;
+
   void _syncVehicleDataReads() {
-    if (!_vehicleDataVisible || _phase != RecordingPhase.recording) {
+    if (!_vehicleDataVisible || !_vehicleDataReadsAllowed) {
       _stopVehicleDataTimer();
       return;
     }
@@ -2109,7 +2126,7 @@ class RecordingController extends ChangeNotifier {
   /// that leaves no signal. The reads count as own only once the bridge
   /// has accepted them.
   Future<void> _requestVehicleData() async {
-    if (_phase != RecordingPhase.recording) return;
+    if (!_vehicleDataReadsAllowed) return;
     final full = _vehicleDataFullDue;
     final signals = [
       for (final signal in _onDemandSignals.entries)

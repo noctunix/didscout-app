@@ -20,6 +20,8 @@ import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
 
+import '../support/wait_for.dart';
+
 /// Records every call made through it instead of ever reaching a real
 /// native channel. All results are the "everything works" case unless a
 /// test overrides a field below before calling [RecordingController.start].
@@ -1639,16 +1641,18 @@ void main() {
         discovered: {'2711'},
       );
 
-    Future<void> startRecording({
+    RecordingController build({
       bool scout = false,
       DiscoveryState? state,
       Duration interval = const Duration(hours: 1),
       Duration timeout = const Duration(seconds: 15),
-    }) async {
+      Future<String> Function()? loadAppVersion,
+      Future<void> Function(DiscoveryState)? saveDiscoveryState,
+    }) {
       fakeNative.liveStateResult = _liveStateWithLink(
         ObdLinkStateValueMessage.connected,
       );
-      controller = RecordingController(
+      return RecordingController(
         requestRuntimePermissions: (_) async {},
         bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
         recordingsDirectory: () async => tempDir,
@@ -1662,10 +1666,45 @@ void main() {
         loadSettings: () async => const AppSettings.defaultValues().copyWith(
           scoutWhileRecording: scout,
         ),
+        loadAppVersion: loadAppVersion,
         loadDiscoveryState: () async => state ?? DiscoveryState(),
-        saveDiscoveryState: (_) async {},
+        saveDiscoveryState: saveDiscoveryState ?? (_) async {},
+      );
+    }
+
+    Future<void> startRecording({
+      bool scout = false,
+      DiscoveryState? state,
+      Duration interval = const Duration(hours: 1),
+      Duration timeout = const Duration(seconds: 15),
+      Future<void> Function(DiscoveryState)? saveDiscoveryState,
+    }) async {
+      controller = build(
+        scout: scout,
+        state: state,
+        interval: interval,
+        timeout: timeout,
+        saveDiscoveryState: saveDiscoveryState,
       );
       await controller.start();
+    }
+
+    /// Runs [body] and returns the periods of the periodic timers armed by
+    /// it and by whatever it started.
+    Future<List<Duration>> periodicTimersOf(
+      Future<void> Function() body,
+    ) async {
+      final periods = <Duration>[];
+      await runZoned(
+        body,
+        zoneSpecification: ZoneSpecification(
+          createPeriodicTimer: (self, parent, zone, period, callback) {
+            periods.add(period);
+            return parent.createPeriodicTimer(zone, period, callback);
+          },
+        ),
+      );
+      return periods;
     }
 
     Future<void> settle() =>
@@ -1905,6 +1944,80 @@ void main() {
       expect(fakeNative.enqueued, hasLength(queued));
       expect(controller.vehicleDataRefreshPending, isFalse);
     });
+
+    test('a disposed controller told that the page is visible queues nothing '
+        'and arms no timer', () async {
+      final disposed = build();
+      await disposed.start();
+      disposed.dispose();
+
+      final periods = await periodicTimersOf(
+        () async => disposed.setVehicleDataVisible(true),
+      );
+      await settle();
+
+      expect(periods, isEmpty);
+      expect(fakeNative.enqueued, isEmpty);
+    });
+
+    test('a start still in flight when the controller is disposed arms no '
+        'vehicle data timer', () async {
+      const interval = Duration(milliseconds: 7);
+      final appVersion = Completer<String>();
+      final disposed = build(
+        interval: interval,
+        loadAppVersion: () => appVersion.future,
+      );
+
+      final periods = await periodicTimersOf(() async {
+        disposed.setVehicleDataVisible(true);
+        final started = disposed.start();
+        await waitFor(() => fakeNative.lastStartRecordingRequest != null);
+        disposed.dispose();
+        appVersion.complete('1.0.0-test');
+        await started;
+      });
+
+      expect(disposed.phase, RecordingPhase.recording);
+      expect(periods, isNot(contains(interval)));
+      expect(fakeNative.enqueued, isEmpty);
+      // Ends the polling the late start armed.
+      await disposed.stop();
+    });
+
+    test(
+      'while stop tears the recording down nothing more is queued',
+      () async {
+        final saved = Completer<void>();
+        var holdSave = false;
+        await startRecording(
+          scout: true,
+          saveDiscoveryState: (_) async {
+            if (holdSave) await saved.future;
+          },
+        );
+        controller.setVehicleDataVisible(true);
+        await settle();
+        answerBatch(0);
+        expect(fakeNative.enqueued, hasLength(1));
+
+        holdSave = true;
+        final stopped = controller.stop();
+        await settle();
+        expect(controller.phase, RecordingPhase.recording);
+        controller
+          ..setVehicleDataVisible(false)
+          ..setVehicleDataVisible(true);
+        await controller.refreshVehicleData();
+        await settle();
+
+        expect(fakeNative.enqueued, hasLength(1));
+        expect(controller.vehicleDataRefreshPending, isFalse);
+        saved.complete();
+        await stopped;
+        expect(controller.phase, RecordingPhase.finished);
+      },
+    );
 
     test('the batches the timer queues are no refresh and notify '
         'nobody', () async {
