@@ -42,6 +42,7 @@ import '../settings/settings_repository.dart';
 import 'bridge_read_executor.dart';
 import 'connection_status.dart';
 import 'didscout_policy.dart';
+import 'src/recording_signals.dart';
 import 'vag_ppe_plan_data.dart';
 
 /// Forwards obdbridge's one-shot result events to [_onResult]; registered
@@ -89,84 +90,13 @@ class _ExperimentCapture {
   );
 }
 
-/// The 29-bit module this app's fixed plan reads: ECU address `04`.
-const String _module7RequestHeader = '18DA04F1';
-const String _module7ResponseHeader = '18DAF104';
-
-/// The 29-bit module carrying the odometer DID: ECU address `06`.
-const String _module8RequestHeader = '18DA06F1';
-const String _module8ResponseHeader = '18DAF106';
-
-/// The 11-bit module this app's fixed plan reads.
-const String _module6RequestHeader = '710';
-const String _module6ResponseHeader = '77A';
-
-/// The HV battery management ECU, under the module id discovery's vag29
-/// inventory gives it, so its discovered DIDs dedupe onto the fixed steps.
-const String _bmsModuleId = 'vag29-7B';
-const String _bmsRequestHeader = '17FC007B';
-const String _bmsResponseHeader = '17FE007B';
-
-/// How often the gateway's 12 V battery DID `2AF7` (voltage, current,
-/// state of charge) is read: fresh enough for its live tile, still a
-/// negligible load.
-const int _battery12vIntervalMs = 60000;
-const String _battery12vSignalId = VehicleSignalIds.battery12v;
-const String _battery12vCommand = '222AF7';
-
 /// How long an on-demand 12 V read ([RecordingController.readBattery12vNow])
 /// counts as pending without an answer; a read the adapter dropped (a
 /// session reset discards the queue) must not block the next tap forever.
 const Duration _battery12vRequestTimeout = Duration(seconds: 15);
 
-/// The tyre pressure monitor. The vehicle only updates its tyre data above
-/// about 25 km/h; below that the reads answer NO DATA. The ECU also only
-/// answers once it has not been addressed for about 100 s, and any access
-/// restarts that pause, so nothing but [_tyresProbeSignalId] (every
-/// [_tyresProbeIntervalMs]) and, right after it was answered,
-/// [_tyresFollowUps] may address it: an ECU that answered the probe
-/// stays reachable for a few seconds, one that did not answers nothing more
-/// in that visit. The follow-ups are priority one-shots for that reason;
-/// queued behind the discovery backlog they arrived 9-44 s late and found
-/// the ECU silent again.
-const String _tyresModuleId = 'tyres';
-const String _tyresRequestHeader = '70B';
-const String _tyresResponseHeader = '775';
-const int _tyresProbeIntervalMs = 120000;
-
-/// Adapter timing for the tyre module: adaptive timing off and a reply
-/// timeout of 0x7D x 4 ms = 500 ms. Adaptive timing trims the wait to what
-/// the fast ECUs need, about 140 ms per NO DATA on every module, while the
-/// tyre module takes longer for the first request of a visit than for the
-/// ones right after it. obdbridge restores the init timing for the next
-/// module.
-const List<String> _tyresTiming = ['ATAT0', 'ATST7D'];
-const String _tyresProbeSignalId = VehicleSignalIds.tyreProbe;
-const String _tyresProbeCommand = '2218A0';
-
-/// The other sensor slots' reads queued once the probe answered, by signal
-/// id.
-const Map<String, String> _tyresFollowUps = {
-  'tyres_2218a1': '2218A1',
-  'tyres_2218a2': '2218A2',
-  'tyres_2218a3': '2218A3',
-};
-
-/// Every tyre read's command by signal id.
-const Map<String, String> _tyresCommands = {
-  _tyresProbeSignalId: _tyresProbeCommand,
-  ..._tyresFollowUps,
-};
-
 /// A probe answer older than this no longer says the ECU is awake.
 const Duration _tyresProbeAwakeWindow = Duration(seconds: 10);
-
-/// Added to [AppSettings.readTimeoutMs] for [_bmsModuleId]'s own read
-/// deadline: recordings show this BMS still answering NRC `0x78`
-/// (responsePending) a second time right at the plan's own deadline,
-/// i.e. extending ISO 14229-2's P2* past what every other module needs.
-/// A starting value, not yet measured against a worse real-world case.
-const int _bmsReadDeadlineExtraMs = 10000;
 
 /// Cap on the adapter's raw reply text per read. A full ISO 15765-2
 /// payload of 4095 bytes is one first frame (6 data bytes) plus 585
@@ -175,303 +105,12 @@ const int _bmsReadDeadlineExtraMs = 10000;
 /// stay below 15 kB. 24 KiB leaves room for a stray LF and spaces.
 const int _maxResponseBytes = 24 * 1024;
 
-/// How often [_bmsModuleId]'s DID `06C8` is read -- a fixed step for
+/// How often [bmsModuleId]'s DID `06C8` is read -- a fixed step for
 /// curve-fitting while charging, not decoded for a live tile.
 const int _bmsExtraDidIntervalMs = 30000;
 
-/// [_bmsModuleId] DIDs read as fixed steps every [_bmsExtraDidIntervalMs].
+/// [bmsModuleId] DIDs read as fixed steps every [_bmsExtraDidIntervalMs].
 const List<String> _bmsExtraDids = ['06C8'];
-
-/// A fixed plan step whose answer is also decoded live, keyed by its own
-/// [ObdStepMessage.signalId] — used to plan it and to decode
-/// [ObdBridge.liveState]'s cached attempts back into a [LiveVehicleInfo]
-/// during a recording.
-class _LiveSignalSpec {
-  const _LiveSignalSpec(
-    this.moduleId,
-    this.command,
-    this.responseHeader, [
-    this.intervalMs,
-  ]);
-  final String moduleId;
-  final String command;
-  final String responseHeader;
-
-  /// Planned read interval; null for the speed step, which follows
-  /// [AppSettings.speedPollIntervalMs].
-  final int? intervalMs;
-
-  int plannedIntervalMs(AppSettings settings) =>
-      intervalMs ?? settings.speedPollIntervalMs;
-
-  Duration freshnessWindow(AppSettings settings) => Duration(
-    milliseconds: (plannedIntervalMs(settings) * liveFreshnessIntervals)
-        .round(),
-  );
-}
-
-/// Planned in every mode: the speed because discovery is motion-aware and
-/// needs it even in [RecordingMode.scoutOnly]; energy, range, odometer,
-/// outside temperature, battery temperature, charging power and the
-/// predicted maximum charging power because they are what readings typed
-/// off the vehicle's displays are checked against; the 12 V battery for
-/// its own tile; the battery management's net charge counter, whose
-/// differences give the HV current on the vehicle data page. The page's
-/// other values are read on demand, see [_onDemandSignals].
-const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
-  VehicleSignalIds.speed: _LiveSignalSpec(
-    'module7',
-    '22F40D',
-    _module7ResponseHeader,
-  ),
-  VehicleSignalIds.gatewayEnergy: _LiveSignalSpec(
-    'module6',
-    '222AB8',
-    _module6ResponseHeader,
-    15000,
-  ),
-  VehicleSignalIds.range: _LiveSignalSpec(
-    'module6',
-    '222AB6',
-    _module6ResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.odometer: _LiveSignalSpec(
-    'module8',
-    '22F4A6',
-    _module8ResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.outsideTemp: _LiveSignalSpec(
-    'module7',
-    '22F446',
-    _module7ResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.chargePower: _LiveSignalSpec(
-    'module6',
-    '220311',
-    _module6ResponseHeader,
-    10000,
-  ),
-  VehicleSignalIds.batteryTemp: _LiveSignalSpec(
-    _bmsModuleId,
-    '221E10',
-    _bmsResponseHeader,
-    30000,
-  ),
-  VehicleSignalIds.soc0319: _LiveSignalSpec(
-    _bmsModuleId,
-    '220319',
-    _bmsResponseHeader,
-    30000,
-  ),
-  VehicleSignalIds.soc0340: _LiveSignalSpec(
-    _bmsModuleId,
-    '220340',
-    _bmsResponseHeader,
-    30000,
-  ),
-  _tyresProbeSignalId: _LiveSignalSpec(
-    _tyresModuleId,
-    _tyresProbeCommand,
-    _tyresResponseHeader,
-    _tyresProbeIntervalMs,
-  ),
-  VehicleSignalIds.chargePowerMaxRaw: _LiveSignalSpec(
-    _bmsModuleId,
-    '2206C7',
-    _bmsResponseHeader,
-    30000,
-  ),
-  _battery12vSignalId: _LiveSignalSpec(
-    'module6',
-    _battery12vCommand,
-    _module6ResponseHeader,
-    _battery12vIntervalMs,
-  ),
-  VehicleSignalIds.netCharge: _LiveSignalSpec(
-    _bmsModuleId,
-    '220588',
-    _bmsResponseHeader,
-    30000,
-  ),
-};
-
-/// The rear motor ECU, under the module id discovery gives it. Same ECU as
-/// [_module8RequestHeader]'s `module8`.
-const String _rearMotorModuleId = 'motor-rear';
-
-/// The front motor ECU, under the module id discovery gives it.
-const String _frontMotorModuleId = 'motor-front';
-const String _frontMotorRequestHeader = '18DA07F1';
-const String _frontMotorResponseHeader = '18DAF107';
-
-/// The high-voltage charger, under the module id discovery gives it.
-const String _hcp1ModuleId = 'hcp1';
-const String _hcp1RequestHeader = '18DA0FF1';
-const String _hcp1ResponseHeader = '18DAF10F';
-
-/// Request and response header of each module [_onDemandSignals] reads, in
-/// the order the signals are queued.
-const Map<String, ({String request, String response})> _onDemandModuleHeaders =
-    {
-      _bmsModuleId: (request: _bmsRequestHeader, response: _bmsResponseHeader),
-      _rearMotorModuleId: (
-        request: _module8RequestHeader,
-        response: _module8ResponseHeader,
-      ),
-      _frontMotorModuleId: (
-        request: _frontMotorRequestHeader,
-        response: _frontMotorResponseHeader,
-      ),
-      _hcp1ModuleId: (
-        request: _hcp1RequestHeader,
-        response: _hcp1ResponseHeader,
-      ),
-    };
-
-/// A read queued only while the vehicle data page is open.
-class _OnDemandSignal {
-  const _OnDemandSignal(
-    this.moduleId,
-    this.command,
-    this.responseHeader, {
-    this.fast = false,
-  });
-  final String moduleId;
-  final String command;
-  final String responseHeader;
-
-  /// Whether every refresh tick reads it, not only every
-  /// [_vehicleDataFullEveryTicks]th.
-  final bool fast;
-}
-
-/// How often the vehicle data page refreshes its fast signals while open;
-/// also the planned interval those signals are judged stale by.
-const Duration _vehicleDataFastInterval = Duration(seconds: 10);
-
-/// The planned interval of the slow signals, which only every
-/// [_vehicleDataFullEveryTicks]th refresh reads.
-const Duration _vehicleDataSlowInterval = Duration(seconds: 60);
-
-const int _vehicleDataFullEveryTicks = 6;
-
-/// How long a manual refresh counts as pending without all its results.
-const Duration _defaultVehicleDataRefreshTimeout = Duration(seconds: 15);
-
-/// The signals read as priority one-shots while the vehicle data page is
-/// open, by signal id. The reads of one module are adjacent, so a batch
-/// costs one module switch per module. The net charge counter is also a
-/// fixed step; here it gets the finer resolution the HV current needs.
-const Map<String, _OnDemandSignal> _onDemandSignals = {
-  VehicleSignalIds.netCharge: _OnDemandSignal(
-    _bmsModuleId,
-    '220588',
-    _bmsResponseHeader,
-    fast: true,
-  ),
-  VehicleSignalIds.energy: _OnDemandSignal(
-    _bmsModuleId,
-    '22271A',
-    _bmsResponseHeader,
-    fast: true,
-  ),
-  VehicleSignalIds.packVoltages: _OnDemandSignal(
-    _bmsModuleId,
-    '222710',
-    _bmsResponseHeader,
-    fast: true,
-  ),
-  VehicleSignalIds.chargeOut: _OnDemandSignal(
-    _bmsModuleId,
-    '220586',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.chargeIn: _OnDemandSignal(
-    _bmsModuleId,
-    '220587',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.usableCapacity: _OnDemandSignal(
-    _bmsModuleId,
-    '22271B',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.internalSoc: _OnDemandSignal(
-    _bmsModuleId,
-    '22271D',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.moduleVoltages: _OnDemandSignal(
-    _bmsModuleId,
-    '222711',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.tempPairA: _OnDemandSignal(
-    _bmsModuleId,
-    '222705',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.tempPairB: _OnDemandSignal(
-    _bmsModuleId,
-    '222713',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.moduleTempMax: _OnDemandSignal(
-    _bmsModuleId,
-    '221E0E',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.moduleTempMin: _OnDemandSignal(
-    _bmsModuleId,
-    '221E0F',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.cellVoltageMax: _OnDemandSignal(
-    _bmsModuleId,
-    '221E33',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.cellVoltageMin: _OnDemandSignal(
-    _bmsModuleId,
-    '221E34',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.cellSocMax: _OnDemandSignal(
-    _bmsModuleId,
-    '221E2C',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.cellSocMin: _OnDemandSignal(
-    _bmsModuleId,
-    '221E2D',
-    _bmsResponseHeader,
-  ),
-  VehicleSignalIds.rearMotorRpm: _OnDemandSignal(
-    _rearMotorModuleId,
-    '221050',
-    _module8ResponseHeader,
-    fast: true,
-  ),
-  VehicleSignalIds.rearMotorTorque: _OnDemandSignal(
-    _rearMotorModuleId,
-    '220364',
-    _module8ResponseHeader,
-    fast: true,
-  ),
-  VehicleSignalIds.frontMotorDistance: _OnDemandSignal(
-    _frontMotorModuleId,
-    '22086D',
-    _frontMotorResponseHeader,
-  ),
-  VehicleSignalIds.hcp1Voltage: _OnDemandSignal(
-    _hcp1ModuleId,
-    '222008',
-    _hcp1ResponseHeader,
-  ),
-};
 
 /// A manual refresh of the vehicle data awaiting its results.
 class _VehicleDataRefresh {
@@ -495,7 +134,7 @@ const List<String> _adapterInitCommands = [
 /// The response timeout the plan sets when
 /// [AppSettings.adapterResponseTimeoutMs] is unset: 0x19 x 4 ms = 100 ms,
 /// what a NO DATA took with the OBDLink CX's own default. obdbridge restores
-/// the init's timing after [_tyresTiming], and without an `ATST` in init it
+/// the init's timing after `_tyresTiming`, and without an `ATST` in init it
 /// restores the ELM327 default `ATST32`, which made every NO DATA and every
 /// reply of unknown length wait about 100 ms longer.
 const String _defaultAdapterResponseTimeout = 'ATST19';
@@ -525,7 +164,7 @@ const int _minReadCostMs = 150;
 const int _maxSurveyReadPercent = 40;
 
 /// One planned ReadDataByIdentifier request carrying several of
-/// [_bmsModuleId]'s fixed DIDs, which replaces their single-DID steps.
+/// [bmsModuleId]'s fixed DIDs, which replaces their single-DID steps.
 class _GroupedRead {
   const _GroupedRead({required this.intervalMs, required this.members});
 
@@ -537,28 +176,28 @@ class _GroupedRead {
 
   String get command => '22${members.map((member) => member.did).join()}';
 
-  String get signalId => signalIdFor(_bmsModuleId, command);
+  String get signalId => signalIdFor(bmsModuleId, command);
 
-  String get responseHeader => _bmsResponseHeader;
+  String get responseHeader => bmsResponseHeader;
 }
 
-/// Whether discovery has calibrated [_bmsModuleId]'s ECU for grouped reads.
+/// Whether discovery has calibrated [bmsModuleId]'s ECU for grouped reads.
 /// Discovery keys it by module id; an entry stored under another id is
 /// found by its request header.
 bool _bmsSupportsGroupedReads(DiscoveryState discoveryState) {
   final ecu =
-      discoveryState.ecus[_bmsModuleId] ??
+      discoveryState.ecus[bmsModuleId] ??
       discoveryState.ecus.values
-          .where((ecu) => ecu.requestHeader == _bmsRequestHeader)
+          .where((ecu) => ecu.requestHeader == bmsRequestHeader)
           .firstOrNull;
   return ecu?.multiDid == MultiDidSupport.supported;
 }
 
-/// The grouped reads [_bmsModuleId]'s fixed steps are planned as, empty
+/// The grouped reads [bmsModuleId]'s fixed steps are planned as, empty
 /// unless [AppSettings.groupBmsReads] is on and [discoveryState] has the
 /// ECU calibrated as [MultiDidSupport.supported].
 ///
-/// The steps of one interval, taken in plan order -- [_liveSignalSpecs]
+/// The steps of one interval, taken in plan order -- [liveSignalSpecs]
 /// first, then [_bmsExtraDids] -- are chunked into requests of
 /// [maxDidsPerGroupedRead]; only DIDs with a known reply length qualify,
 /// and a chunk of one stays a single-DID step. Plan order puts the state of
@@ -581,13 +220,13 @@ List<_GroupedRead> _bmsGroupedReads(
     }
   }
 
-  for (final MapEntry(key: signalId, value: spec) in _liveSignalSpecs.entries) {
-    if (spec.moduleId == _bmsModuleId) {
+  for (final MapEntry(key: signalId, value: spec) in liveSignalSpecs.entries) {
+    if (spec.moduleId == bmsModuleId) {
       add(spec.plannedIntervalMs(settings), signalId, spec.command);
     }
   }
   for (final did in _bmsExtraDids) {
-    add(_bmsExtraDidIntervalMs, signalIdFor(_bmsModuleId, '22$did'), '22$did');
+    add(_bmsExtraDidIntervalMs, signalIdFor(bmsModuleId, '22$did'), '22$did');
   }
   return [
     for (final MapEntry(key: intervalMs, value: members) in byInterval.entries)
@@ -687,8 +326,8 @@ class RecordingController extends ChangeNotifier {
     this._discoveryPumpInterval = const Duration(seconds: 2),
     this._focusSampleInterval = phaseFocusSampleInterval,
     Duration testplanInitialDelay = const Duration(seconds: 8),
-    this._vehicleDataInterval = _vehicleDataFastInterval,
-    this._vehicleDataRefreshTimeout = _defaultVehicleDataRefreshTimeout,
+    this._vehicleDataInterval = vehicleDataFastInterval,
+    this._vehicleDataRefreshTimeout = defaultVehicleDataRefreshTimeout,
     Future<void> Function(List<ph.Permission>)? requestRuntimePermissions,
     Future<AppSettings> Function()? loadSettings,
     Future<String> Function()? loadAppVersion,
@@ -769,10 +408,10 @@ class RecordingController extends ChangeNotifier {
   /// like the held tyre and 12 V values it is emptied when the recording
   /// ends.
   VehicleDataSnapshot get vehicleData => _vehicleData.snapshot({
-    for (final MapEntry(:key, :value) in _onDemandSignals.entries)
-      key: value.fast ? _vehicleDataFastInterval : _vehicleDataSlowInterval,
+    for (final MapEntry(:key, :value) in onDemandSignals.entries)
+      key: value.fast ? vehicleDataFastInterval : vehicleDataSlowInterval,
     // A fixed step keeps its own interval where both read the signal.
-    for (final MapEntry(:key, :value) in _liveSignalSpecs.entries)
+    for (final MapEntry(:key, :value) in liveSignalSpecs.entries)
       key: Duration(milliseconds: value.plannedIntervalMs(_settings)),
   });
 
@@ -1955,10 +1594,10 @@ class RecordingController extends ChangeNotifier {
     try {
       final result = await _bridge.enqueueOneShot(const [], [
         ObdStepMessage(
-          signalId: _battery12vSignalId,
+          signalId: battery12vSignalId,
           moduleId: 'module6',
-          command: _battery12vCommand,
-          responseHeader: _module6ResponseHeader,
+          command: battery12vCommand,
+          responseHeader: module6ResponseHeader,
           intervalMs: 0,
           priority: true,
         ),
@@ -1972,28 +1611,28 @@ class RecordingController extends ChangeNotifier {
   }
 
   void _handleOneShotResult(ObdSignalExchangeMessage result) {
-    if (_tyresFollowUps.containsKey(result.signalId)) {
+    if (tyresFollowUps.containsKey(result.signalId)) {
       _holdTyreExchange(result);
-    } else if (result.signalId == _battery12vSignalId &&
+    } else if (result.signalId == battery12vSignalId &&
         _battery12vRequestedAt != null) {
       _battery12vRequestedAt = null;
       _holdBattery12vExchange(result);
       unawaited(_pollLiveState());
-    } else if (_onDemandSignals[result.signalId] case final signal?) {
+    } else if (onDemandSignals[result.signalId] case final signal?) {
       _handleOnDemandResult(signal, result);
     } else {
       _discoveryExecutor?.deliverOneShotResult(result);
     }
   }
 
-  /// Holds what [result] (a reply to one of [_onDemandSignals]) carries.
+  /// Holds what [result] (a reply to one of [onDemandSignals]) carries.
   /// A result of this controller's own read ends there. Anything else is
   /// discovery's read of the same DID and goes on to it as well:
   /// results are matched by signal id alone, so when both sides have the
   /// DID queued at once the first result to arrive counts as ours and the
   /// second goes to discovery, each side getting one.
   void _handleOnDemandResult(
-    _OnDemandSignal signal,
+    OnDemandSignal signal,
     ObdSignalExchangeMessage result,
   ) {
     final held = _holdOnDemandExchange(signal, result);
@@ -2007,7 +1646,7 @@ class RecordingController extends ChangeNotifier {
 
   /// Holds the sample [exchange] carries for [signal]; whether it held one.
   bool _holdOnDemandExchange(
-    _OnDemandSignal signal,
+    OnDemandSignal signal,
     ObdSignalExchangeMessage exchange,
   ) {
     final raw = exchange.rawResponseText;
@@ -2033,8 +1672,8 @@ class RecordingController extends ChangeNotifier {
 
   /// Reports whether the vehicle data page is on screen, given as
   /// [visible]. While it is and a recording is running, a timer of 10 s
-  /// reads the fast signals of [_onDemandSignals] on every tick and all of
-  /// them on every [_vehicleDataFullEveryTicks]th, as priority one-shots;
+  /// reads the fast signals of [onDemandSignals] on every tick and all of
+  /// them on every [vehicleDataFullEveryTicks]th, as priority one-shots;
   /// a full batch is queued at once. A batch leaves out every signal whose
   /// previous read has not been answered yet, and a full batch the bridge
   /// refuses is tried again on every tick until one is accepted. Neither
@@ -2054,12 +1693,12 @@ class RecordingController extends ChangeNotifier {
 
   /// Whether a refresh asked for through [refreshVehicleData] is under
   /// way: neither have all the reads it waits for reported a result, nor
-  /// has [_defaultVehicleDataRefreshTimeout] passed. The batches the timer
+  /// has [defaultVehicleDataRefreshTimeout] passed. The batches the timer
   /// of [setVehicleDataVisible] queues by itself never set it. Listeners
   /// are notified when this changes.
   bool get vehicleDataRefreshPending => _vehicleDataRefresh != null;
 
-  /// Reads all of [_onDemandSignals] now, as one batch of priority
+  /// Reads all of [onDemandSignals] now, as one batch of priority
   /// one-shots; a signal whose previous read has not been answered yet is
   /// not queued again, the refresh waits for that read instead. Does
   /// nothing outside a recording. While a refresh is still pending,
@@ -2074,7 +1713,7 @@ class RecordingController extends ChangeNotifier {
   Future<void> refreshVehicleData() {
     if (!_vehicleDataReadsAllowed) return Future.value();
     if (_vehicleDataRefresh case final pending?) return pending.done.future;
-    final refresh = _VehicleDataRefresh({..._onDemandSignals.keys});
+    final refresh = _VehicleDataRefresh({...onDemandSignals.keys});
     refresh.timeout = Timer(
       _vehicleDataRefreshTimeout,
       () => _finishVehicleDataRefresh(refresh),
@@ -2114,7 +1753,7 @@ class RecordingController extends ChangeNotifier {
 
   void _onVehicleDataTick() {
     _vehicleDataTicks++;
-    if (_vehicleDataTicks >= _vehicleDataFullEveryTicks) {
+    if (_vehicleDataTicks >= vehicleDataFullEveryTicks) {
       _vehicleDataFullDue = true;
     }
     unawaited(_requestVehicleData());
@@ -2129,7 +1768,7 @@ class RecordingController extends ChangeNotifier {
     if (!_vehicleDataReadsAllowed) return;
     final full = _vehicleDataFullDue;
     final signals = [
-      for (final signal in _onDemandSignals.entries)
+      for (final signal in onDemandSignals.entries)
         if ((full || signal.value.fast) &&
             !_ownOnDemandReads.contains(signal.key) &&
             !_onDemandEnqueueing.contains(signal.key))
@@ -2183,8 +1822,8 @@ class RecordingController extends ChangeNotifier {
       for (final id in moduleIds)
         ProbeModule(
           id: id,
-          requestHeader: _onDemandModuleHeaders[id]!.request,
-          responseHeader: _onDemandModuleHeaders[id]!.response,
+          requestHeader: onDemandModuleHeaders[id]!.request,
+          responseHeader: onDemandModuleHeaders[id]!.response,
           protocol: ObdProtocol.twentyNineBitCan.wireValue,
         ),
     ]);
@@ -2210,8 +1849,8 @@ class RecordingController extends ChangeNotifier {
   }
 
   ObdModuleMessage _onDemandModule(String moduleId) {
-    if (moduleId == _bmsModuleId) return _bmsModule(_settings);
-    final headers = _onDemandModuleHeaders[moduleId]!;
+    if (moduleId == bmsModuleId) return bmsModule(_settings);
+    final headers = onDemandModuleHeaders[moduleId]!;
     return ObdModuleMessage(
       moduleId: moduleId,
       protocol: ObdProtocol.twentyNineBitCan.wireValue,
@@ -2226,7 +1865,7 @@ class RecordingController extends ChangeNotifier {
   /// Remembers the tyre values [exchange] (a reply to one tyre DID) carries
   /// until the recording stops; anything but a valid reply changes nothing.
   void _holdTyreExchange(ObdSignalExchangeMessage exchange) {
-    final command = _tyresCommands[exchange.signalId];
+    final command = tyresCommands[exchange.signalId];
     final raw = exchange.rawResponseText;
     final receivedAtEpochMs = exchange.receivedAtEpochMs;
     if (command == null ||
@@ -2235,7 +1874,7 @@ class RecordingController extends ChangeNotifier {
         receivedAtEpochMs == null) {
       return;
     }
-    final payload = decodePositivePayload(command, raw, _tyresResponseHeader);
+    final payload = decodePositivePayload(command, raw, tyresResponseHeader);
     final tyre = payload == null ? null : decodeTyreReading(payload);
     if (tyre == null) return;
     final at = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
@@ -2254,9 +1893,9 @@ class RecordingController extends ChangeNotifier {
       return;
     }
     final payload = decodePositivePayload(
-      _battery12vCommand,
+      battery12vCommand,
       raw,
-      _module6ResponseHeader,
+      module6ResponseHeader,
     );
     final reading = payload == null ? null : decodeBattery12v(payload);
     if (reading == null) return;
@@ -2285,9 +1924,9 @@ class RecordingController extends ChangeNotifier {
     if (_tyreWatchInFlight) return;
     _tyreWatchInFlight = true;
     try {
-      final state = await _bridge.liveState([_tyresProbeSignalId]);
+      final state = await _bridge.liveState([tyresProbeSignalId]);
       final exchange = state.exchanges
-          .where((e) => e.signalId == _tyresProbeSignalId)
+          .where((e) => e.signalId == tyresProbeSignalId)
           .firstOrNull;
       final receivedAtEpochMs = exchange?.receivedAtEpochMs;
       if (exchange == null ||
@@ -2301,24 +1940,24 @@ class RecordingController extends ChangeNotifier {
       final receivedAt = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
       if (_now().difference(receivedAt) > _tyresProbeAwakeWindow ||
           decodePositivePayload(
-                _tyresProbeCommand,
+                tyresProbeCommand,
                 exchange.rawResponseText!,
-                _tyresResponseHeader,
+                tyresResponseHeader,
               ) ==
               null) {
         return;
       }
       _holdTyreExchange(exchange);
       await _bridge.enqueueOneShot(
-        [_tyresModule()],
+        [tyresModule()],
         [
           for (final MapEntry(key: signalId, value: command)
-              in _tyresFollowUps.entries)
+              in tyresFollowUps.entries)
             ObdStepMessage(
               signalId: signalId,
-              moduleId: _tyresModuleId,
+              moduleId: tyresModuleId,
               command: command,
-              responseHeader: _tyresResponseHeader,
+              responseHeader: tyresResponseHeader,
               intervalMs: 0,
               priority: true,
             ),
@@ -2661,34 +2300,9 @@ class RecordingController extends ChangeNotifier {
     }
   }
 
-  static ObdModuleMessage _bmsModule(AppSettings settings) => ObdModuleMessage(
-    moduleId: _bmsModuleId,
-    protocol: ObdProtocol.twentyNineBitCan.wireValue,
-    setup: buildModuleSetupCommands(
-      protocol: ObdProtocol.twentyNineBitCan,
-      requestHeader: _bmsRequestHeader,
-      responseHeader: _bmsResponseHeader,
-    ),
-    readDeadlineMs: settings.readTimeoutMs + _bmsReadDeadlineExtraMs,
-  );
-
-  static ObdModuleMessage _tyresModule() => ObdModuleMessage(
-    moduleId: _tyresModuleId,
-    protocol: ObdProtocol.elevenBitCan.wireValue,
-    setup: [
-      ...buildModuleSetupCommands(
-        protocol: ObdProtocol.elevenBitCan,
-        requestHeader: _tyresRequestHeader,
-        responseHeader: _tyresResponseHeader,
-      ),
-      ..._tyresTiming,
-    ],
-    exemptFromQuietBackoff: true,
-  );
-
   /// Queries [ObdBridge.liveState] for this plan's signals and decodes
   /// whatever answered into [_liveInfo]. A value only counts while it was
-  /// received within its step's [_LiveSignalSpec.freshnessWindow]; an
+  /// received within its step's [LiveSignalSpec.freshnessWindow]; an
   /// older one, or one without a receive time, is left null. The 12 V
   /// battery's is held with its receive time instead, however old, and
   /// every signal's last sample goes to [vehicleData] regardless of age. Any
@@ -2703,7 +2317,7 @@ class RecordingController extends ChangeNotifier {
           for (final member in read.members) member.signalId,
       };
       final state = await _bridge.liveState([
-        for (final signalId in _liveSignalSpecs.keys)
+        for (final signalId in liveSignalSpecs.keys)
           if (!groupedMemberIds.contains(signalId)) signalId,
         ..._plannedGroupedReads.keys,
       ]);
@@ -2728,9 +2342,9 @@ class RecordingController extends ChangeNotifier {
       // from its own read or out of a grouped one.
       void accept(String signalId, Uint8List payload, DateTime receivedAt) {
         _vehicleData.hold(signalId, payload, receivedAt);
-        if (signalId != _battery12vSignalId &&
+        if (signalId != battery12vSignalId &&
             now.difference(receivedAt) >
-                _liveSignalSpecs[signalId]!.freshnessWindow(_settings)) {
+                liveSignalSpecs[signalId]!.freshnessWindow(_settings)) {
           return;
         }
         switch (signalId) {
@@ -2758,7 +2372,7 @@ class RecordingController extends ChangeNotifier {
             socBms0340Percent = soc == null ? null : displaySocPercent(soc);
           case VehicleSignalIds.chargePowerMaxRaw:
             bms06c7Payload = payload;
-          case _battery12vSignalId:
+          case battery12vSignalId:
             if (decodeBattery12v(payload) case final reading?) {
               _holdBattery12v(reading, receivedAt);
             }
@@ -2785,13 +2399,13 @@ class RecordingController extends ChangeNotifier {
           );
           if (payloads == null) continue;
           for (final member in read.members) {
-            if (_liveSignalSpecs.containsKey(member.signalId)) {
+            if (liveSignalSpecs.containsKey(member.signalId)) {
               accept(member.signalId, payloads[member.did]!, receivedAt);
             }
           }
           continue;
         }
-        final spec = _liveSignalSpecs[exchange.signalId];
+        final spec = liveSignalSpecs[exchange.signalId];
         if (spec == null) continue;
         final payload = decodePositivePayload(
           spec.command,
@@ -2911,7 +2525,7 @@ class RecordingController extends ChangeNotifier {
   /// base plan's `module6` (same headers), every other module keeps its
   /// profile id.
   static String _planModuleId(VagPpeModuleSpec spec) =>
-      spec.request == _module6RequestHeader ? 'module6' : spec.id;
+      spec.request == module6RequestHeader ? 'module6' : spec.id;
 
   static ObdProtocol _protocolOf(VagPpeModuleSpec spec) => spec.protocol == '7'
       ? ObdProtocol.twentyNineBitCan
@@ -3046,8 +2660,8 @@ class RecordingController extends ChangeNotifier {
       protocol: ObdProtocol.twentyNineBitCan.wireValue,
       setup: buildModuleSetupCommands(
         protocol: ObdProtocol.twentyNineBitCan,
-        requestHeader: _module7RequestHeader,
-        responseHeader: _module7ResponseHeader,
+        requestHeader: module7RequestHeader,
+        responseHeader: module7ResponseHeader,
       ),
     );
     final module8 = ObdModuleMessage(
@@ -3055,8 +2669,8 @@ class RecordingController extends ChangeNotifier {
       protocol: ObdProtocol.twentyNineBitCan.wireValue,
       setup: buildModuleSetupCommands(
         protocol: ObdProtocol.twentyNineBitCan,
-        requestHeader: _module8RequestHeader,
-        responseHeader: _module8ResponseHeader,
+        requestHeader: module8RequestHeader,
+        responseHeader: module8ResponseHeader,
       ),
     );
     final module6 = ObdModuleMessage(
@@ -3064,14 +2678,14 @@ class RecordingController extends ChangeNotifier {
       protocol: ObdProtocol.elevenBitCan.wireValue,
       setup: buildModuleSetupCommands(
         protocol: ObdProtocol.elevenBitCan,
-        requestHeader: _module6RequestHeader,
-        responseHeader: _module6ResponseHeader,
+        requestHeader: module6RequestHeader,
+        responseHeader: module6ResponseHeader,
       ),
     );
 
-    final bms = _bmsModule(settings);
+    final bms = bmsModule(settings);
 
-    final tyres = _tyresModule();
+    final tyres = tyresModule();
     final recordKnown =
         settings.recordingMode == RecordingMode.scoutAndRecordKnown;
     final fixedModules = [module7, module8, module6, bms, tyres];
@@ -3096,7 +2710,7 @@ class RecordingController extends ChangeNotifier {
     };
     final fixedSteps = [
       for (final MapEntry(key: signalId, value: spec)
-          in _liveSignalSpecs.entries)
+          in liveSignalSpecs.entries)
         if (!groupedSignalIds.contains(signalId))
           ObdStepMessage(
             signalId: signalId,
@@ -3107,19 +2721,19 @@ class RecordingController extends ChangeNotifier {
             priority: true,
           ),
       for (final did in _bmsExtraDids)
-        if (!groupedSignalIds.contains(signalIdFor(_bmsModuleId, '22$did')))
+        if (!groupedSignalIds.contains(signalIdFor(bmsModuleId, '22$did')))
           ObdStepMessage(
-            signalId: signalIdFor(_bmsModuleId, '22$did'),
-            moduleId: _bmsModuleId,
+            signalId: signalIdFor(bmsModuleId, '22$did'),
+            moduleId: bmsModuleId,
             command: '22$did',
-            responseHeader: _bmsResponseHeader,
+            responseHeader: bmsResponseHeader,
             intervalMs: _bmsExtraDidIntervalMs,
             priority: true,
           ),
       for (final read in groupedReads)
         ObdStepMessage(
           signalId: read.signalId,
-          moduleId: _bmsModuleId,
+          moduleId: bmsModuleId,
           command: read.command,
           responseHeader: read.responseHeader,
           intervalMs: read.intervalMs,
@@ -3130,7 +2744,7 @@ class RecordingController extends ChangeNotifier {
           signalId: 'module7_22f449',
           moduleId: 'module7',
           command: '22F449',
-          responseHeader: _module7ResponseHeader,
+          responseHeader: module7ResponseHeader,
           intervalMs: 5000,
           priority: true,
         ),
@@ -3138,7 +2752,7 @@ class RecordingController extends ChangeNotifier {
           signalId: 'module7_22f442',
           moduleId: 'module7',
           command: '22F442',
-          responseHeader: _module7ResponseHeader,
+          responseHeader: module7ResponseHeader,
           intervalMs: 60000,
           priority: true,
         ),
