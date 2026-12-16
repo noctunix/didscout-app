@@ -164,6 +164,18 @@ class _FakeNativeObdApi extends NativeObdApi {
   }
 }
 
+/// didscout's policy, except that it also refuses [refused].
+class _PolicyWithout implements CommandPolicy {
+  _PolicyWithout(this.refused);
+
+  final String refused;
+  final DidscoutPolicy _policy = DidscoutPolicy();
+
+  @override
+  bool allows(String canonicalCommand) =>
+      canonicalCommand != refused && _policy.allows(canonicalCommand);
+}
+
 ObdLiveStateMessage _liveStateWithLink(ObdLinkStateValueMessage link) =>
     ObdLiveStateMessage(
       link: ObdLinkStateMessage(state: link),
@@ -1648,13 +1660,14 @@ void main() {
       Duration timeout = const Duration(seconds: 15),
       Future<String> Function()? loadAppVersion,
       Future<void> Function(DiscoveryState)? saveDiscoveryState,
+      CommandPolicy? policy,
     }) {
       fakeNative.liveStateResult = _liveStateWithLink(
         ObdLinkStateValueMessage.connected,
       );
       return RecordingController(
         requestRuntimePermissions: (_) async {},
-        bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
+        bridge: ObdBridge(policy ?? DidscoutPolicy(), nativeApi: fakeNative),
         recordingsDirectory: () async => tempDir,
         sessionIdFactory: () => 'fixed-session-id',
         clock: () => now,
@@ -1776,28 +1789,19 @@ void main() {
       },
     );
 
-    test(
-      'every command and module setup it sends passes the allow-list',
-      () async {
-        await startRecording();
-        controller.setVehicleDataVisible(true);
-        await settle();
-        answerBatch(0);
-        controller.vehicleDataTickForTesting();
-        await settle();
+    test('a batch with a command the policy refuses does not reach native, '
+        'not even in part', () async {
+      controller = build(policy: _PolicyWithout('221050'));
+      await controller.start();
+      expect(controller.phase, RecordingPhase.recording);
 
-        expect(fakeNative.enqueued, hasLength(2));
-        final filter = GuardedCommandFilter(DidscoutPolicy());
-        for (final (modules, steps) in fakeNative.enqueued) {
-          for (final command in [
-            for (final m in modules) ...m.setup,
-            for (final s in steps) s.command,
-          ]) {
-            expect(filter.check(command), isA<GuardAllowed>(), reason: command);
-          }
-        }
-      },
-    );
+      controller.setVehicleDataVisible(true);
+      await settle();
+      await controller.refreshVehicleData();
+
+      expect(fakeNative.enqueued, isEmpty);
+      expect(controller.vehicleDataRefreshPending, isFalse);
+    });
 
     test('the following ticks queue the fast signals, the sixth the full '
         'set again', () async {
@@ -2305,29 +2309,46 @@ void main() {
       );
     });
 
-    test('the planned intervals are 10 s for fast and 60 s for slow signals, '
-        'and the fixed step keeps its own for 0588', () async {
-      await startRecording();
+    test(
+      'a fast signal is stale 25 s after its sample, a slow one after '
+      '150 s, and the net charge counter by its fixed step of 30 s',
+      () async {
+        await startRecording();
+        controller
+          ..deliverOneShotResultForTesting(
+            reply(VehicleSignalIds.rearMotorRpm, [0x20, 0xCB]),
+          )
+          ..deliverOneShotResultForTesting(
+            reply(VehicleSignalIds.hcp1Voltage, [0, 149]),
+          )
+          ..deliverOneShotResultForTesting(
+            reply(VehicleSignalIds.netCharge, [
+              0x80,
+              0x00,
+              0x00,
+              0x00,
+            ], age: const Duration(seconds: 10)),
+          )
+          ..deliverOneShotResultForTesting(netCharge());
 
-      final intervals = controller.vehicleData.plannedIntervals;
-      expect(
-        intervals[VehicleSignalIds.netCharge],
-        const Duration(seconds: 30),
-      );
-      expect(intervals[VehicleSignalIds.energy], const Duration(seconds: 10));
-      expect(
-        intervals[VehicleSignalIds.rearMotorTorque],
-        const Duration(seconds: 10),
-      );
-      expect(
-        intervals[VehicleSignalIds.moduleVoltages],
-        const Duration(seconds: 60),
-      );
-      expect(
-        intervals[VehicleSignalIds.hcp1Voltage],
-        const Duration(seconds: 60),
-      );
-    });
+        bool stale(String label, int seconds) =>
+            buildVehicleData(
+                  info: controller.liveInfo,
+                  snapshot: controller.vehicleData,
+                  now: now.add(Duration(seconds: seconds)),
+                )
+                .expand((group) => group.rows)
+                .singleWhere((row) => row.label == label)
+                .stale;
+
+        expect(stale('Rear motor speed', 25), isFalse);
+        expect(stale('Rear motor speed', 26), isTrue);
+        expect(stale('Voltage, HCP1', 150), isFalse);
+        expect(stale('Voltage, HCP1', 151), isTrue);
+        expect(stale('HV current', 75), isFalse);
+        expect(stale('HV current', 76), isTrue);
+      },
+    );
 
     test('the sidecar names the modules the plan does not', () async {
       await startRecording();
