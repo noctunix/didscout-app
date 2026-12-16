@@ -955,7 +955,7 @@ class RecordingController extends ChangeNotifier {
     PrefillOrigin? prefillOrigin,
     num? liveValue,
     DateTime? liveReadAt,
-    SocSource? liveSource,
+    String? liveSource,
   }) {
     markers.addReading(
       quantity: quantity,

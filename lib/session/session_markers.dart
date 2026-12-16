@@ -172,9 +172,10 @@ class ReadingMarker extends SessionMarker {
   /// after they were read (the tyres); null otherwise.
   final DateTime? liveReadAt;
 
-  /// Which source produced [liveValue], recorded for the state of charge
-  /// only.
-  final SocSource? liveSource;
+  /// The wire name of the source that produced [liveValue] ([SocSource] or
+  /// [ChargePowerMaxSource]), recorded for the state of charge and the
+  /// predicted maximum charging power only.
+  final String? liveSource;
 
   /// The vehicle's live speed at read time, if any.
   final num? speedKmh;
@@ -195,7 +196,7 @@ class ReadingMarker extends SessionMarker {
     'prefill_origin': prefillOrigin?.name,
     'live_value': liveValue,
     'live_read_at': liveReadAt?.toIso8601String(),
-    'live_source': liveSource?.wireName,
+    'live_source': liveSource,
     'speed_kmh': speedKmh,
   };
 }
@@ -287,7 +288,7 @@ class SessionMarkerLog extends ChangeNotifier {
     PrefillOrigin? prefillOrigin,
     num? liveValue,
     DateTime? liveReadAt,
-    SocSource? liveSource,
+    String? liveSource,
     num? speedKmh,
   }) {
     _markers.add(

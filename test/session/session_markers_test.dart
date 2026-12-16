@@ -284,7 +284,7 @@ void main() {
         prefillOrigin: PrefillOrigin.entry,
         liveValue: 12,
         liveReadAt: DateTime.utc(2026, 1, 1, 9, 48),
-        liveSource: SocSource.bms0319,
+        liveSource: SocSource.bms0319.wireName,
         speedKmh: 0,
       );
       expect(marker.toJson(), {
@@ -302,6 +302,20 @@ void main() {
         'live_source': '0319',
         'speed_kmh': 0,
       });
+    });
+
+    test('reading marker records the charge power source it was given', () {
+      final marker = ReadingMarker(
+        quantity: ReadingQuantity.chargePowerMax,
+        value: 120,
+        unit: 'kW',
+        readAt: DateTime.utc(2026, 1, 1, 10, 0),
+        savedAt: DateTime.utc(2026, 1, 1, 10, 0),
+        source: ReadingSource.typed,
+        liveValue: 135,
+        liveSource: ChargePowerMaxSource.energyTempModel.wireName,
+      );
+      expect(marker.toJson()['live_source'], 'fit');
     });
 
     test('reading marker, optional fields null', () {

@@ -964,7 +964,7 @@ void main() {
       expect(marker.prefill, 71);
       expect(marker.prefillOrigin, PrefillOrigin.live);
       expect(marker.liveValue, 71);
-      expect(marker.liveSource, SocSource.fit);
+      expect(marker.liveSource, SocSource.fit.wireName);
 
       await controller.stop();
     });
@@ -1007,7 +1007,7 @@ void main() {
       final marker = controller.markers.markers.single as ReadingMarker;
       expect(marker.value, 60);
       expect(marker.liveValue, 60);
-      expect(marker.liveSource, SocSource.bms0319);
+      expect(marker.liveSource, SocSource.bms0319.wireName);
       expect(marker.toJson()['live_source'], '0319');
 
       await controller.stop();
