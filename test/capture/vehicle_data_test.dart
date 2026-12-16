@@ -507,6 +507,50 @@ void main() {
       );
     });
 
+    test('the HV power is as old as its older input and stale if either '
+        'is', () {
+      VehicleDataRow power({
+        required int currentAt,
+        required int voltageAt,
+        required int now,
+      }) => row(
+        build(
+          VehicleDataSnapshot(
+            samples: {
+              VehicleSignalIds.packVoltages: VehicleDataSample(
+                u16s([1962, 1960, 3922, 0]),
+                after(voltageAt),
+              ),
+            },
+            hvCurrent: (amperes: 120.0, at: after(currentAt)),
+            plannedIntervals: const {
+              VehicleSignalIds.netCharge: Duration(seconds: 30),
+              VehicleSignalIds.packVoltages: Duration(seconds: 10),
+            },
+          ),
+          now: after(now),
+        ),
+        'Drive',
+        'HV power',
+      );
+
+      // The voltage goes stale 25 s after it was read, the current 75 s.
+      final fresh = power(voltageAt: 0, currentAt: 20, now: 25);
+      expect(fresh.valueText, '+47.1 kW');
+      expect(fresh.receivedAt, t0);
+      expect(fresh.stale, isFalse);
+
+      final oldVoltage = power(voltageAt: 0, currentAt: 20, now: 26);
+      expect(oldVoltage.valueText, '+47.1 kW');
+      expect(oldVoltage.receivedAt, t0);
+      expect(oldVoltage.stale, isTrue);
+
+      final oldCurrent = power(voltageAt: 70, currentAt: 0, now: 76);
+      expect(oldCurrent.receivedAt, t0);
+      expect(oldCurrent.stale, isTrue);
+      expect(power(voltageAt: 70, currentAt: 0, now: 75).stale, isFalse);
+    });
+
     test('motor and charger rows decode their DIDs', () {
       final groups = build(
         snapshotOf({

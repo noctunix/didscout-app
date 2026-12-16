@@ -561,6 +561,14 @@ class _RowBuilder {
         now.difference(receivedAt) > interval * liveFreshnessIntervals;
   }
 
+  /// The receive time of the oldest of [inputs], each a signal id with
+  /// the receive time of its sample.
+  DateTime _oldest(List<(String, DateTime)> inputs) =>
+      inputs.map((input) => input.$2).reduce((a, b) => a.isBefore(b) ? a : b);
+
+  bool _anyStale(List<(String, DateTime)> inputs) =>
+      inputs.any((input) => _isStale(input.$1, input.$2));
+
   VehicleDataRow _unread(
     String label,
     VehicleDataConfidence confidence,
@@ -619,15 +627,17 @@ class _RowBuilder {
     );
   }
 
+  /// The HV power from the held current and pack voltage; its age is that
+  /// of the older of the two.
   VehicleDataRow hvPower() {
     const label = 'HV power';
     const source = 'derived from BMS 0588 and 2710';
     final current = snapshot.hvCurrent;
-    final packPayload = snapshot.samples[VehicleSignalIds.packVoltages];
-    final totalV = packPayload == null
+    final pack = snapshot.samples[VehicleSignalIds.packVoltages];
+    final totalV = pack == null
         ? null
-        : decodeBmsPackVoltages(packPayload.payload)?.totalV;
-    if (current == null || totalV == null) {
+        : decodeBmsPackVoltages(pack.payload)?.totalV;
+    if (current == null || pack == null || totalV == null) {
       return _unread(
         label,
         VehicleDataConfidence.plausible,
@@ -635,14 +645,18 @@ class _RowBuilder {
         id: VehicleDataRowId.hvPower,
       );
     }
+    final inputs = [
+      (VehicleSignalIds.netCharge, current.at),
+      (VehicleSignalIds.packVoltages, pack.receivedAt),
+    ];
     return VehicleDataRow(
       id: VehicleDataRowId.hvPower,
       label: label,
       confidence: VehicleDataConfidence.plausible,
       source: source,
       valueText: '${_signed(current.amperes * totalV / 1000, 1)} kW',
-      receivedAt: current.at,
-      stale: _isStale(VehicleSignalIds.netCharge, current.at),
+      receivedAt: _oldest(inputs),
+      stale: _anyStale(inputs),
     );
   }
 
@@ -685,10 +699,8 @@ class _RowBuilder {
       confidence: confidence,
       source: source,
       valueText: '${estimate.kw} kW',
-      receivedAt: inputs
-          .map((input) => input.$2)
-          .reduce((a, b) => a.isBefore(b) ? a : b),
-      stale: inputs.any((input) => _isStale(input.$1, input.$2)),
+      receivedAt: _oldest(inputs),
+      stale: _anyStale(inputs),
     );
   }
 
