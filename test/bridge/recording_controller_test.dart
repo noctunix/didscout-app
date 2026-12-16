@@ -9,6 +9,7 @@ import 'package:didscout_app/bridge/vag_ppe_plan_data.dart';
 import 'package:didscout_app/capture/readings.dart';
 import 'package:didscout_app/capture/vehicle_data.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
+import 'package:didscout_app/discovery/probe.dart';
 import 'package:didscout_app/session/session_markers.dart';
 import 'package:didscout_app/settings/app_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -136,8 +137,11 @@ class _FakeNativeObdApi extends NativeObdApi {
     List<ObdStepMessage> steps,
   ) async {
     enqueued.add((modules, steps));
-    return ObdOneShotEnqueueResultMessage.accepted;
+    return enqueueResult;
   }
+
+  ObdOneShotEnqueueResultMessage enqueueResult =
+      ObdOneShotEnqueueResultMessage.accepted;
 
   @override
   Future<ObdRecordingStateMessage> recordingState() async {
@@ -1240,6 +1244,515 @@ void main() {
 
         await controller.stop();
       });
+    });
+  });
+
+  group('vehicle data reads on demand', () {
+    final now = DateTime.utc(2026, 1, 1, 12);
+
+    const responseHeaders = {
+      'vag29-7B': '17FE007B',
+      'motor-rear': '18DAF106',
+      'motor-front': '18DAF107',
+      'hcp1': '18DAF10F',
+    };
+    const fastSignalIds = {
+      VehicleSignalIds.netCharge,
+      VehicleSignalIds.energy,
+      VehicleSignalIds.packVoltages,
+      VehicleSignalIds.rearMotorRpm,
+      VehicleSignalIds.rearMotorTorque,
+    };
+
+    String hex(int v) => v.toRadixString(16).padLeft(2, '0').toUpperCase();
+
+    /// A single-frame positive reply to [signalId]'s read carrying [data]
+    /// after the DID echo.
+    ObdSignalExchangeMessage reply(
+      String signalId,
+      List<int> data, {
+      ObdTransportStatusMessage transport = ObdTransportStatusMessage.ok,
+      Duration age = Duration.zero,
+    }) {
+      final did = commandOf(signalId).substring(2);
+      final bytes = [
+        0x62,
+        int.parse(did.substring(0, 2), radix: 16),
+        int.parse(did.substring(2), radix: 16),
+        ...data,
+      ];
+      final header = responseHeaders[moduleIdOf(signalId)]!;
+      return ObdSignalExchangeMessage(
+        signalId: signalId,
+        transport: transport,
+        rawResponseText:
+            '$header ${hex(bytes.length)} ${bytes.map(hex).join(' ')}',
+        receivedAtEpochMs: now.subtract(age).millisecondsSinceEpoch,
+      );
+    }
+
+    /// An answer that carries no value, as a timeout does.
+    ObdSignalExchangeMessage timedOut(String signalId) =>
+        ObdSignalExchangeMessage(
+          signalId: signalId,
+          transport: ObdTransportStatusMessage.timeout,
+        );
+
+    /// 0588 at 1200 ampere-seconds net charge.
+    ObdSignalExchangeMessage netCharge() =>
+        reply(VehicleSignalIds.netCharge, [0x80, 0x00, 0x04, 0xB0]);
+
+    Future<void> startRecording({
+      bool scout = false,
+      Duration interval = const Duration(hours: 1),
+      Duration timeout = const Duration(seconds: 15),
+    }) async {
+      fakeNative.liveStateResult = _liveStateWithLink(
+        ObdLinkStateValueMessage.connected,
+      );
+      controller = RecordingController(
+        requestRuntimePermissions: (_) async {},
+        bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
+        recordingsDirectory: () async => tempDir,
+        sessionIdFactory: () => 'fixed-session-id',
+        clock: () => now,
+        vehicleDataInterval: interval,
+        vehicleDataRefreshTimeout: timeout,
+        loadSettings: () async => const AppSettings.defaultValues().copyWith(
+          scoutWhileRecording: scout,
+        ),
+        loadDiscoveryState: () async => DiscoveryState(),
+        saveDiscoveryState: (_) async {},
+      );
+      await controller.start();
+    }
+
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 20));
+
+    /// Answers every read of the [index]th batch.
+    void answerBatch(int index) {
+      for (final step in fakeNative.enqueued[index].$2) {
+        controller.deliverOneShotResultForTesting(timedOut(step.signalId));
+      }
+    }
+
+    Set<String> signalIds(int index) => {
+      for (final step in fakeNative.enqueued[index].$2) step.signalId,
+    };
+
+    test(
+      'a visible page during a recording queues one full batch at once, '
+      'one priority step per signal, the reads of a module adjacent',
+      () async {
+        await startRecording();
+
+        controller.setVehicleDataVisible(true);
+        await settle();
+
+        expect(fakeNative.enqueued, hasLength(1));
+        final (modules, steps) = fakeNative.enqueued.single;
+        expect(
+          [for (final m in modules) m.moduleId],
+          ['vag29-7B', 'motor-rear', 'motor-front', 'hcp1'],
+        );
+        expect(steps, hasLength(20));
+        expect({for (final s in steps) s.signalId}, hasLength(20));
+        expect(
+          [for (final s in steps) s.moduleId],
+          [
+            ...List.filled(16, 'vag29-7B'),
+            'motor-rear',
+            'motor-rear',
+            'motor-front',
+            'hcp1',
+          ],
+        );
+        for (final step in steps) {
+          expect(step.signalId, signalIdFor(step.moduleId, step.command));
+          expect(step.priority, isTrue, reason: step.signalId);
+          expect(step.intervalMs, 0, reason: step.signalId);
+          expect(
+            step.responseHeader,
+            responseHeaders[step.moduleId],
+            reason: step.signalId,
+          );
+        }
+        final commands = {for (final s in steps) s.signalId: s.command};
+        expect(commands[VehicleSignalIds.netCharge], '220588');
+        expect(commands[VehicleSignalIds.rearMotorRpm], '221050');
+        expect(commands[VehicleSignalIds.rearMotorTorque], '220364');
+        expect(commands[VehicleSignalIds.frontMotorDistance], '22086D');
+        expect(commands[VehicleSignalIds.hcp1Voltage], '222008');
+        expect(controller.vehicleDataRefreshPending, isTrue);
+
+        final byId = {for (final m in modules) m.moduleId: m};
+        expect(
+          byId['vag29-7B']!.readDeadlineMs,
+          const AppSettings.defaultValues().readTimeoutMs + 10000,
+        );
+        expect(byId['motor-rear']!.setup, contains('ATSH18DA06F1'));
+        expect(byId['motor-front']!.setup, contains('ATSH18DA07F1'));
+        expect(byId['hcp1']!.setup, contains('ATSH18DA0FF1'));
+      },
+    );
+
+    test(
+      'every command and module setup it sends passes the allow-list',
+      () async {
+        await startRecording();
+        controller.setVehicleDataVisible(true);
+        await settle();
+        answerBatch(0);
+        controller.vehicleDataTickForTesting();
+        await settle();
+
+        expect(fakeNative.enqueued, hasLength(2));
+        final filter = GuardedCommandFilter(DidscoutPolicy());
+        for (final (modules, steps) in fakeNative.enqueued) {
+          for (final command in [
+            for (final m in modules) ...m.setup,
+            for (final s in steps) s.command,
+          ]) {
+            expect(filter.check(command), isA<GuardAllowed>(), reason: command);
+          }
+        }
+      },
+    );
+
+    test('the following ticks queue the fast signals, the sixth the full '
+        'set again', () async {
+      await startRecording();
+      controller.setVehicleDataVisible(true);
+      await settle();
+
+      for (var tick = 1; tick <= 6; tick++) {
+        answerBatch(tick - 1);
+        controller.vehicleDataTickForTesting();
+        await settle();
+        expect(fakeNative.enqueued, hasLength(tick + 1));
+      }
+
+      expect(signalIds(0), hasLength(20));
+      for (var batch = 1; batch <= 5; batch++) {
+        expect(signalIds(batch), fastSignalIds, reason: 'batch $batch');
+      }
+      expect(signalIds(6), hasLength(20));
+    });
+
+    test('a tick is skipped while the previous batch is pending, and a full '
+        'batch that fell due then is not lost', () async {
+      await startRecording();
+      controller.setVehicleDataVisible(true);
+      await settle();
+
+      for (var tick = 1; tick <= 6; tick++) {
+        controller.vehicleDataTickForTesting();
+      }
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+
+      answerBatch(0);
+      controller.vehicleDataTickForTesting();
+      await settle();
+
+      expect(fakeNative.enqueued, hasLength(2));
+      expect(signalIds(1), hasLength(20));
+    });
+
+    test('the timer queues batches by itself while the page is visible and '
+        'stops when it is hidden', () async {
+      await startRecording(interval: const Duration(milliseconds: 10));
+      controller.setVehicleDataVisible(true);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+      answerBatch(0);
+
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(fakeNative.enqueued.length, greaterThan(1));
+      expect(signalIds(1), fastSignalIds);
+
+      controller.setVehicleDataVisible(false);
+      await settle();
+      final queued = fakeNative.enqueued.length;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(fakeNative.enqueued, hasLength(queued));
+    });
+
+    test('nothing is queued while the page is hidden', () async {
+      await startRecording(interval: const Duration(milliseconds: 5));
+
+      controller.vehicleDataTickForTesting();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(fakeNative.enqueued, isEmpty);
+      expect(controller.vehicleDataRefreshPending, isFalse);
+    });
+
+    test('a visible page without a recording queues nothing, and starts '
+        'reading once a recording starts', () async {
+      controller.setVehicleDataVisible(true);
+      await controller.refreshVehicleData();
+      await settle();
+      expect(fakeNative.enqueued, isEmpty);
+      expect(controller.vehicleDataRefreshPending, isFalse);
+
+      fakeNative.liveStateResult = _liveStateWithLink(
+        ObdLinkStateValueMessage.connected,
+      );
+      await controller.start();
+      await settle();
+
+      expect(fakeNative.enqueued, hasLength(1));
+      expect(signalIds(0), hasLength(20));
+    });
+
+    test('the timer stops when the recording ends', () async {
+      await startRecording(interval: const Duration(milliseconds: 10));
+      controller.setVehicleDataVisible(true);
+      await settle();
+      answerBatch(0);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      await controller.stop();
+      final queued = fakeNative.enqueued.length;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(fakeNative.enqueued, hasLength(queued));
+      expect(controller.vehicleDataRefreshPending, isFalse);
+    });
+
+    test('setVehicleDataVisible does not notify before it returns', () async {
+      await startRecording();
+      var notified = 0;
+      controller.addListener(() => notified++);
+
+      controller.setVehicleDataVisible(true);
+      expect(notified, 0);
+      await settle();
+
+      expect(notified, greaterThan(0));
+      expect(controller.vehicleDataRefreshPending, isTrue);
+    });
+
+    test('a refresh completes with the last result of its batch, whatever '
+        'the outcome', () async {
+      await startRecording();
+      var completed = false;
+
+      final refresh = controller.refreshVehicleData().then(
+        (_) => completed = true,
+      );
+      await settle();
+      expect(controller.vehicleDataRefreshPending, isTrue);
+      final ids = signalIds(0).toList();
+      for (final id in ids.take(ids.length - 1)) {
+        controller.deliverOneShotResultForTesting(timedOut(id));
+      }
+      await settle();
+      expect(completed, isFalse);
+      expect(controller.vehicleDataRefreshPending, isTrue);
+
+      controller.deliverOneShotResultForTesting(timedOut(ids.last));
+      await refresh;
+
+      expect(completed, isTrue);
+      expect(controller.vehicleDataRefreshPending, isFalse);
+      expect(fakeNative.enqueued, hasLength(1));
+    });
+
+    test('a refresh while one is pending queues nothing more', () async {
+      await startRecording();
+
+      final first = controller.refreshVehicleData();
+      await settle();
+      final second = controller.refreshVehicleData();
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+
+      answerBatch(0);
+      await Future.wait([first, second]);
+      expect(controller.vehicleDataRefreshPending, isFalse);
+    });
+
+    test('a refresh completes after the timeout when results are missing, '
+        'and its late results are no longer taken as its own', () async {
+      await startRecording(
+        scout: true,
+        timeout: const Duration(milliseconds: 40),
+      );
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+
+      await controller.refreshVehicleData();
+
+      expect(controller.vehicleDataRefreshPending, isFalse);
+      controller.deliverOneShotResultForTesting(netCharge());
+      await settle();
+      expect(
+        [for (final r in passedOn) r.signalId],
+        [VehicleSignalIds.netCharge],
+      );
+    });
+
+    test('a refresh the bridge refuses completes at once', () async {
+      await startRecording();
+      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.queueFull;
+
+      await controller.refreshVehicleData();
+
+      expect(controller.vehicleDataRefreshPending, isFalse);
+    });
+
+    test('a refresh completes when ending the recording abandons it', () async {
+      await startRecording();
+      final refresh = controller.refreshVehicleData();
+      await settle();
+
+      await controller.stop();
+      await refresh;
+
+      expect(controller.vehicleDataRefreshPending, isFalse);
+    });
+
+    test("an own result is held and not passed on to discovery", () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      final refresh = controller.refreshVehicleData();
+      await settle();
+
+      controller.deliverOneShotResultForTesting(netCharge());
+      await settle();
+
+      final sample = controller.vehicleData.samples[VehicleSignalIds.netCharge];
+      expect(sample?.payload, [0x80, 0x00, 0x04, 0xB0]);
+      expect(sample?.receivedAt.toUtc(), now);
+      expect(passedOn, isEmpty);
+      answerBatch(0);
+      await refresh;
+    });
+
+    test('a result nobody here asked for is held and passed on to '
+        'discovery', () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+
+      controller.deliverOneShotResultForTesting(netCharge());
+      await settle();
+
+      expect(
+        controller.vehicleData.samples,
+        contains(VehicleSignalIds.netCharge),
+      );
+      expect(passedOn, hasLength(1));
+      expect(passedOn.single.signalId, VehicleSignalIds.netCharge);
+      expect(passedOn.single.status, isA<ProbeOk>());
+    });
+
+    test('with the same DID queued on both sides the first result is ours '
+        'and the second goes to discovery', () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      final refresh = controller.refreshVehicleData();
+      await settle();
+
+      controller
+        ..deliverOneShotResultForTesting(netCharge())
+        ..deliverOneShotResultForTesting(netCharge());
+      await settle();
+
+      expect(passedOn, hasLength(1));
+      answerBatch(0);
+      await refresh;
+    });
+
+    test('an own read that failed is counted but holds nothing', () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      final refresh = controller.refreshVehicleData();
+      await settle();
+
+      controller.deliverOneShotResultForTesting(
+        timedOut(VehicleSignalIds.netCharge),
+      );
+      await settle();
+
+      expect(controller.vehicleData.samples, isEmpty);
+      expect(passedOn, isEmpty);
+      answerBatch(0);
+      await refresh;
+    });
+
+    test('the held samples reach the page and its notifications', () async {
+      await startRecording();
+      var notified = 0;
+      controller.addListener(() => notified++);
+
+      controller.deliverOneShotResultForTesting(
+        reply(VehicleSignalIds.rearMotorRpm, [0x20, 0xCB]),
+      );
+
+      expect(notified, 1);
+      final groups = buildVehicleData(
+        info: controller.liveInfo,
+        snapshot: controller.vehicleData,
+        now: now,
+      );
+      final drive = groups.first.rows;
+      expect(
+        drive.singleWhere((r) => r.label == 'Rear motor speed').valueText,
+        '8395 rpm',
+      );
+    });
+
+    test('the planned intervals are 10 s for fast and 60 s for slow signals, '
+        'and the fixed step keeps its own for 0588', () async {
+      await startRecording();
+
+      final intervals = controller.vehicleData.plannedIntervals;
+      expect(
+        intervals[VehicleSignalIds.netCharge],
+        const Duration(seconds: 30),
+      );
+      expect(intervals[VehicleSignalIds.energy], const Duration(seconds: 10));
+      expect(
+        intervals[VehicleSignalIds.rearMotorTorque],
+        const Duration(seconds: 10),
+      );
+      expect(
+        intervals[VehicleSignalIds.moduleVoltages],
+        const Duration(seconds: 60),
+      );
+      expect(
+        intervals[VehicleSignalIds.hcp1Voltage],
+        const Duration(seconds: 60),
+      );
+    });
+
+    test('the sidecar names the modules the plan does not', () async {
+      await startRecording();
+      final refresh = controller.refreshVehicleData();
+      await settle();
+      answerBatch(0);
+      await refresh;
+      await settle();
+
+      final lines = [
+        for (final line in await File(
+          controller.markersFilePath!,
+        ).readAsLines())
+          jsonDecode(line) as Map<String, dynamic>,
+      ];
+      final added = [
+        for (final line in lines.where((l) => l['type'] == 'modules'))
+          for (final module in line['modules'] as List<dynamic>)
+            (module as Map<String, dynamic>)['id'],
+      ];
+      expect(added, ['motor-rear', 'motor-front', 'hcp1']);
     });
   });
 
