@@ -37,6 +37,7 @@ void main() {
       speedPollIntervalS: 15,
       discoveryBatchSize: 24,
       adapterResponseTimeoutMs: 100,
+      groupBmsReads: true,
     );
 
     await repository.save(settings);

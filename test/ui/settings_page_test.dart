@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _scoutAndRecordKnownLabel = 'Scout and record known signals';
 const _keepSamplingLabel = 'Keep sampling found DIDs';
+const _groupBmsReadsLabel = 'Group battery management reads';
 
 void main() {
   setUp(() {
@@ -150,6 +151,35 @@ void main() {
 
     final saved = await const SettingsRepository().load();
     expect(saved.keepSamplingFoundDids, isFalse);
+  });
+
+  testWidgets('group battery management reads is off by default', (
+    tester,
+  ) async {
+    await pumpPage(tester);
+
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.widgetWithText(SwitchListTile, _groupBmsReadsLabel),
+          )
+          .value,
+      isFalse,
+    );
+  });
+
+  testWidgets('toggling group battery management reads persists it', (
+    tester,
+  ) async {
+    await pumpPage(tester);
+
+    await tester.tap(find.widgetWithText(SwitchListTile, _groupBmsReadsLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Save'));
+    await tester.pumpAndSettle();
+
+    final saved = await const SettingsRepository().load();
+    expect(saved.groupBmsReads, isTrue);
   });
 
   testWidgets('reset to defaults restores a changed value', (tester) async {

@@ -55,6 +55,7 @@ class AppSettings {
     required this.speedPollIntervalS,
     required this.discoveryBatchSize,
     this.adapterResponseTimeoutMs,
+    this.groupBmsReads = false,
   });
 
   const AppSettings.defaultValues()
@@ -75,7 +76,8 @@ class AppSettings {
       keepSamplingFoundDids = true,
       speedPollIntervalS = 20,
       discoveryBatchSize = 16,
-      adapterResponseTimeoutMs = null;
+      adapterResponseTimeoutMs = null,
+      groupBmsReads = false;
 
   /// Timeout per request, applied to both
   /// `ObdLimitsMessage.adapterStepDeadlineMs` and `.vehicleReadDeadlineMs`;
@@ -136,6 +138,13 @@ class AppSettings {
   /// Too short a value can miss a slow ECU behind a gateway.
   final int? adapterResponseTimeoutMs;
 
+  /// Whether the battery management ECU's fixed steps that share an
+  /// interval are read as grouped requests of up to three DIDs. Takes
+  /// effect only for an ECU discovery has calibrated as supporting
+  /// grouped reads. Off by default: a failing grouped read loses every
+  /// value it carries, including state of charge and battery temperature.
+  final bool groupBmsReads;
+
   /// The plugin's reconnect-attempt counter only ever counts up within a
   /// gap, never down, so "never give up" needs a budget that is effectively
   /// unlimited rather than a literal cap.
@@ -186,6 +195,7 @@ class AppSettings {
     int? speedPollIntervalS,
     int? discoveryBatchSize,
     Object? adapterResponseTimeoutMs = _unset,
+    bool? groupBmsReads,
   }) => AppSettings(
     readTimeoutMs: readTimeoutMs ?? this.readTimeoutMs,
     reconnectBackoffMinS: reconnectBackoffMinS ?? this.reconnectBackoffMinS,
@@ -211,6 +221,7 @@ class AppSettings {
     adapterResponseTimeoutMs: identical(adapterResponseTimeoutMs, _unset)
         ? this.adapterResponseTimeoutMs
         : adapterResponseTimeoutMs as int?,
+    groupBmsReads: groupBmsReads ?? this.groupBmsReads,
   );
 
   /// Sentinel for [copyWith]'s `adapterResponseTimeoutMs` so "not passed"
@@ -237,6 +248,7 @@ class AppSettings {
     'speedPollIntervalS': speedPollIntervalS,
     'discoveryBatchSize': discoveryBatchSize,
     'adapterResponseTimeoutMs': adapterResponseTimeoutMs,
+    'groupBmsReads': groupBmsReads,
   };
 
   /// Missing keys (an older version's blob, or a corrupt one a caller has
@@ -285,6 +297,7 @@ class AppSettings {
       discoveryBatchSize:
           json['discoveryBatchSize'] as int? ?? d.discoveryBatchSize,
       adapterResponseTimeoutMs: json['adapterResponseTimeoutMs'] as int?,
+      groupBmsReads: json['groupBmsReads'] as bool? ?? d.groupBmsReads,
     );
   }
 
@@ -308,7 +321,8 @@ class AppSettings {
       other.keepSamplingFoundDids == keepSamplingFoundDids &&
       other.speedPollIntervalS == speedPollIntervalS &&
       other.discoveryBatchSize == discoveryBatchSize &&
-      other.adapterResponseTimeoutMs == adapterResponseTimeoutMs;
+      other.adapterResponseTimeoutMs == adapterResponseTimeoutMs &&
+      other.groupBmsReads == groupBmsReads;
 
   @override
   int get hashCode => Object.hash(
@@ -330,5 +344,6 @@ class AppSettings {
     speedPollIntervalS,
     discoveryBatchSize,
     adapterResponseTimeoutMs,
+    groupBmsReads,
   );
 }

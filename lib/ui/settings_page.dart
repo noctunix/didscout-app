@@ -338,6 +338,17 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (v) =>
                       _update((s) => s.copyWith(adapterResponseTimeoutMs: v)),
                 ),
+                SwitchListTile(
+                  title: const Text('Group battery management reads'),
+                  subtitle: const Text(
+                    'Reads up to three values per request. Applies once '
+                    'discovery has found that the ECU supports it. Turn off '
+                    'if state of charge or battery temperature go missing.',
+                  ),
+                  value: settings.groupBmsReads,
+                  onChanged: (v) =>
+                      _update((s) => s.copyWith(groupBmsReads: v)),
+                ),
                 const Divider(),
                 _VersionLine(widget.appVersion),
               ],

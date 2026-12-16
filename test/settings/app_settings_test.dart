@@ -24,6 +24,7 @@ void main() {
       expect(defaults.speedPollIntervalS, 20);
       expect(defaults.discoveryBatchSize, 16);
       expect(defaults.adapterResponseTimeoutMs, isNull);
+      expect(defaults.groupBmsReads, isFalse);
     });
 
     test('derived values convert to the units ObdLimitsMessage expects', () {
@@ -84,6 +85,7 @@ void main() {
       speedPollIntervalS: 20,
       discoveryBatchSize: 40,
       adapterResponseTimeoutMs: 150,
+      groupBmsReads: true,
     );
 
     final roundTripped = AppSettings.fromJson(settings.toJson());
@@ -115,6 +117,7 @@ void main() {
     expect(settings.scoutWhileDriving, isTrue);
     expect(settings.recordingMode, RecordingMode.scoutOnly);
     expect(settings.keepSamplingFoundDids, isTrue);
+    expect(settings.groupBmsReads, isFalse);
   });
 
   test('fromJson raises a persisted read timeout below the minimum', () {
