@@ -105,7 +105,17 @@ bool _bmsSupportsGroupedReads(DiscoveryState discoveryState) {
 
 /// The grouped reads [bmsModuleId]'s fixed steps are planned as, empty
 /// unless [AppSettings.groupBmsReads] is on and [discoveryState] has the
-/// ECU calibrated as [MultiDidSupport.supported].
+/// ECU calibrated as [MultiDidSupport.supported]; otherwise
+/// [groupableBmsReads].
+List<GroupedRead> bmsGroupedReads(
+  AppSettings settings,
+  DiscoveryState discoveryState,
+) => settings.groupBmsReads && _bmsSupportsGroupedReads(discoveryState)
+    ? groupableBmsReads
+    : const [];
+
+/// The grouped reads [bmsModuleId]'s fixed steps would be planned as,
+/// whatever the settings and the ECU's calibration.
 ///
 /// The steps of one interval, taken in plan order -- [liveSignalSpecs]
 /// first, then [_bmsExtraDids] -- are chunked into requests of
@@ -115,13 +125,14 @@ bool _bmsSupportsGroupedReads(DiscoveryState discoveryState) {
 /// first request and the charging DIDs (`06C7`, `0588`, `06C8`) into the
 /// second, so a request that fails for the less central values cannot take
 /// the core signals with it.
-List<GroupedRead> bmsGroupedReads(
-  AppSettings settings,
-  DiscoveryState discoveryState,
-) {
-  if (!settings.groupBmsReads || !_bmsSupportsGroupedReads(discoveryState)) {
-    return const [];
-  }
+final List<GroupedRead> groupableBmsReads = _formGroupedBmsReads();
+
+/// [groupableBmsReads] by their own signal id.
+final Map<String, GroupedRead> groupableBmsReadsBySignalId = {
+  for (final read in groupableBmsReads) read.signalId: read,
+};
+
+List<GroupedRead> _formGroupedBmsReads() {
   final byInterval = <int, List<({String did, String signalId})>>{};
   void add(int intervalMs, String signalId, String command) {
     final did = command.substring(2).toUpperCase();
@@ -131,14 +142,15 @@ List<GroupedRead> bmsGroupedReads(
   }
 
   for (final MapEntry(key: signalId, value: spec) in liveSignalSpecs.entries) {
-    if (spec.moduleId == bmsModuleId) {
-      add(spec.plannedIntervalMs(settings), signalId, spec.command);
+    if (spec.moduleId != bmsModuleId) continue;
+    if (spec.intervalMs case final intervalMs?) {
+      add(intervalMs, signalId, spec.command);
     }
   }
   for (final did in _bmsExtraDids) {
     add(_bmsExtraDidIntervalMs, signalIdFor(bmsModuleId, '22$did'), '22$did');
   }
-  return [
+  return List.unmodifiable([
     for (final MapEntry(key: intervalMs, value: members) in byInterval.entries)
       for (var i = 0; i < members.length; i += maxDidsPerGroupedRead)
         if (members.length - i > 1)
@@ -149,26 +161,17 @@ List<GroupedRead> bmsGroupedReads(
               min(i + maxDidsPerGroupedRead, members.length),
             ),
           ),
-  ];
+  ]);
 }
 
-/// The signal ids [ObdBridge.liveState] is queried for: the fixed live
-/// signals not folded into a grouped read, then the grouped reads
-/// themselves.
-///
-/// [plannedGroupedReads] is the running recording's grouped reads by
-/// signal id; returns the ids in query order.
-List<String> liveStateSignalIds(Map<String, GroupedRead> plannedGroupedReads) {
-  final groupedMemberIds = {
-    for (final read in plannedGroupedReads.values)
-      for (final member in read.members) member.signalId,
-  };
-  return [
-    for (final signalId in liveSignalSpecs.keys)
-      if (!groupedMemberIds.contains(signalId)) signalId,
-    ...plannedGroupedReads.keys,
-  ];
-}
+/// The signal ids [ObdBridge.liveState] is queried for: every fixed live
+/// signal and every [groupableBmsReads] request. Which of the two variants
+/// the running plan carries is not known here -- native has no exchange for
+/// an id the plan lacks, and [decodeLiveState] reads whichever comes back.
+List<String> liveStateSignalIds() => [
+  ...liveSignalSpecs.keys,
+  ...groupableBmsReadsBySignalId.keys,
+];
 
 /// A recurring DID read planned on top of the fixed steps, before the
 /// survey interval is settled.

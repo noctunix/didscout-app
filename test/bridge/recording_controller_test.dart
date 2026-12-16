@@ -1334,40 +1334,77 @@ void main() {
         age,
       );
 
-      Future<void> startWith(
-        List<ObdSignalExchangeMessage> exchanges, {
-        required bool grouped,
-      }) async {
+      RecordingController newController({required bool grouped}) =>
+          RecordingController(
+            requestRuntimePermissions: (_) async {},
+            bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
+            recordingsDirectory: () async => tempDir,
+            sessionIdFactory: () => 'fixed-session-id',
+            clock: () => now,
+            tickInterval: const Duration(milliseconds: 1),
+            loadSettings: () async => const AppSettings.defaultValues()
+                .copyWith(scoutWhileRecording: false, groupBmsReads: grouped),
+            loadDiscoveryState: () async =>
+                DiscoveryState()
+                  ..ecus['vag29-7B'] = EcuInfo(
+                    requestHeader: '17FC007B',
+                    responseHeader: '17FE007B',
+                    protocol: 7,
+                    multiDid: MultiDidSupport.supported,
+                  ),
+            saveDiscoveryState: (_) async {},
+          );
+
+      void answerWith(List<ObdSignalExchangeMessage> exchanges) {
         fakeNative.liveStateResult = ObdLiveStateMessage(
           link: ObdLinkStateMessage(state: statusLink),
           timebaseId: 't1',
           exchanges: exchanges,
         );
+      }
+
+      Future<void> startWith(
+        List<ObdSignalExchangeMessage> exchanges, {
+        required bool grouped,
+      }) async {
+        answerWith(exchanges);
         controller.dispose();
-        controller = RecordingController(
-          requestRuntimePermissions: (_) async {},
-          bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
-          recordingsDirectory: () async => tempDir,
-          sessionIdFactory: () => 'fixed-session-id',
-          clock: () => now,
-          tickInterval: const Duration(milliseconds: 1),
-          loadSettings: () async => const AppSettings.defaultValues().copyWith(
-            scoutWhileRecording: false,
-            groupBmsReads: grouped,
-          ),
-          loadDiscoveryState: () async =>
-              DiscoveryState()
-                ..ecus['vag29-7B'] = EcuInfo(
-                  requestHeader: '17FC007B',
-                  responseHeader: '17FE007B',
-                  protocol: 7,
-                  multiDid: MultiDidSupport.supported,
-                ),
-          saveDiscoveryState: (_) async {},
-        );
+        controller = newController(grouped: grouped);
         await controller.start();
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
+
+      /// Adopts a recording native is already running, whose plan this
+      /// controller never built; [grouped] is only what the settings say.
+      Future<void> adoptWith(
+        List<ObdSignalExchangeMessage> exchanges, {
+        required bool grouped,
+      }) async {
+        answerWith(exchanges);
+        fakeNative.recordingStateResult = ObdRecordingStateMessage(
+          sessionId: 'orphan',
+          state: ObdRecordingStateValueMessage.recording,
+          lastFlushedSequence: 0,
+          bufferBytes: 0,
+          gapCount: 0,
+          resumedAfterRestart: false,
+          oneShotQueueDepth: 0,
+        );
+        controller.dispose();
+        controller = newController(grouped: grouped);
+        expect(await controller.adoptRunningRecording(), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      /// 40 kWh stored energy from the gateway, which the charging power
+      /// estimate needs next to the battery management's values.
+      ObdSignalExchangeMessage gatewayEnergy(Duration age) =>
+          ObdSignalExchangeMessage(
+            signalId: VehicleSignalIds.gatewayEnergy,
+            transport: ObdTransportStatusMessage.ok,
+            rawResponseText: '77A 07 62 2A B8 00 00 06 40',
+            receivedAtEpochMs: now.subtract(age).millisecondsSinceEpoch,
+          );
 
       ObdSignalExchangeMessage single(
         String signalId,
@@ -1386,37 +1423,50 @@ void main() {
         single(VehicleSignalIds.netCharge, netChargePayload, age),
       ];
 
-      test('the plan carries the grouped reads and the poll asks for them, '
-          'not for their members', () async {
+      final members = [
+        VehicleSignalIds.batteryTemp,
+        VehicleSignalIds.soc0319,
+        VehicleSignalIds.soc0340,
+        VehicleSignalIds.chargePowerMaxRaw,
+        VehicleSignalIds.netCharge,
+      ];
+
+      Set<String> plannedSignalIds() => {
+        for (final step in fakeNative.lastStartRecordingRequest!.plan.steps)
+          step.signalId,
+      };
+
+      test('the plan carries the grouped reads, and the poll asks for them '
+          'and their members', () async {
         await startWith([], grouped: true);
 
-        final planned = {
-          for (final step in fakeNative.lastStartRecordingRequest!.plan.steps)
-            step.signalId,
-        };
+        final planned = plannedSignalIds();
         expect(planned, containsAll([coreSignalId, chargeSignalId]));
+        expect(planned, isNot(contains(VehicleSignalIds.soc0319)));
         final queried = fakeNative.lastLiveStateSignalIds!;
         expect(queried, containsAll([coreSignalId, chargeSignalId]));
+        expect(queried, containsAll(members));
         expect(queried, contains(VehicleSignalIds.speed));
-        for (final member in [
-          VehicleSignalIds.batteryTemp,
-          VehicleSignalIds.soc0319,
-          VehicleSignalIds.soc0340,
-          VehicleSignalIds.chargePowerMaxRaw,
-          VehicleSignalIds.netCharge,
-        ]) {
-          expect(queried, isNot(contains(member)));
-        }
 
         await controller.stop();
       });
 
-      test('without grouping the poll asks for the members', () async {
+      test('without grouping the plan keeps the single steps, and the poll '
+          'asks for the same ids', () async {
+        await startWith([], grouped: true);
+        final groupedQuery = fakeNative.lastLiveStateSignalIds;
+        await controller.stop();
+
         await startWith([], grouped: false);
 
+        final planned = plannedSignalIds();
+        expect(planned, containsAll(members));
+        expect(planned, isNot(contains(coreSignalId)));
+        expect(planned, isNot(contains(chargeSignalId)));
         final queried = fakeNative.lastLiveStateSignalIds!;
-        expect(queried, contains(VehicleSignalIds.soc0319));
-        expect(queried, isNot(contains(coreSignalId)));
+        expect(queried, containsAll([coreSignalId, chargeSignalId]));
+        expect(queried, containsAll(members));
+        expect(queried, groupedQuery);
 
         await controller.stop();
       });
@@ -1524,51 +1574,118 @@ void main() {
         await controller.stop();
       });
 
-      test('a recording started after a grouped one reads singly when the '
-          'setting is off by then', () async {
-        var grouped = true;
-        fakeNative.liveStateResult = _liveStateWithLink(statusLink);
-        controller.dispose();
-        controller = RecordingController(
-          requestRuntimePermissions: (_) async {},
-          bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
-          recordingsDirectory: () async => tempDir,
-          sessionIdFactory: () => 'fixed-session-id',
-          clock: () => now,
-          tickInterval: const Duration(milliseconds: 1),
-          loadSettings: () async => const AppSettings.defaultValues().copyWith(
-            scoutWhileRecording: false,
-            groupBmsReads: grouped,
-          ),
-          loadDiscoveryState: () async =>
-              DiscoveryState()
-                ..ecus['vag29-7B'] = EcuInfo(
-                  requestHeader: '17FC007B',
-                  responseHeader: '17FE007B',
-                  protocol: 7,
-                  multiDid: MultiDidSupport.supported,
-                ),
-          saveDiscoveryState: (_) async {},
-        );
-        await controller.start();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(fakeNative.lastLiveStateSignalIds, contains(coreSignalId));
-        await controller.stop();
-
-        grouped = false;
-        await controller.start();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      test('a started recording without grouping decodes its single '
+          'exchanges though the group ids are queried too', () async {
+        await startWith(singles(const Duration(seconds: 10)), grouped: false);
 
         expect(
           fakeNative.lastLiveStateSignalIds,
-          contains(VehicleSignalIds.soc0319),
+          containsAll([coreSignalId, chargeSignalId]),
         );
+        expect(controller.liveInfo.batteryTempC, 25);
+        expect(controller.liveInfo.socBms0319Percent, 60);
+        expect(controller.liveInfo.socBms0340Percent, 60);
         expect(
-          fakeNative.lastLiveStateSignalIds,
-          isNot(contains(coreSignalId)),
+          controller.vehicleData.samples.keys,
+          containsAll([
+            VehicleSignalIds.netCharge,
+            VehicleSignalIds.chargePowerMaxRaw,
+          ]),
         );
 
         await controller.stop();
+      });
+
+      test('an adopted recording decodes grouped exchanges like a started '
+          'one, whatever its settings say', () async {
+        const age = Duration(seconds: 10);
+        final exchanges = [
+          coreExchange(age),
+          chargeExchange(age),
+          gatewayEnergy(age),
+        ];
+        await startWith(exchanges, grouped: true);
+        final startedInfo = controller.liveInfo;
+        final startedSamples = controller.vehicleData.samples;
+        await controller.stop();
+
+        await adoptWith(exchanges, grouped: false);
+        final info = controller.liveInfo;
+        final samples = controller.vehicleData.samples;
+
+        expect(info.batteryTempC, 25);
+        expect(info.socBms0319Percent, 60);
+        expect(info.socBms0340Percent, 60);
+        expect(info.chargePowerMaxEstimateKw, 52);
+        expect(info.batteryTempC, startedInfo.batteryTempC);
+        expect(info.socBms0319Percent, startedInfo.socBms0319Percent);
+        expect(info.socBms0340Percent, startedInfo.socBms0340Percent);
+        expect(
+          info.chargePowerMaxEstimateKw,
+          startedInfo.chargePowerMaxEstimateKw,
+        );
+        expect(info.chargePowerMaxSource, startedInfo.chargePowerMaxSource);
+        expect(samples.keys.toSet(), startedSamples.keys.toSet());
+        expect(samples.keys, contains(VehicleSignalIds.netCharge));
+        for (final MapEntry(:key, :value) in startedSamples.entries) {
+          expect(samples[key]!.payload, value.payload, reason: key);
+          expect(samples[key]!.receivedAt, value.receivedAt, reason: key);
+        }
+
+        await controller.stop();
+      });
+
+      test('an adopted recording asks for the grouped and the single ids '
+          'and decodes single exchanges', () async {
+        await adoptWith(singles(const Duration(seconds: 10)), grouped: true);
+
+        expect(
+          fakeNative.lastLiveStateSignalIds,
+          containsAll([coreSignalId, chargeSignalId, ...members]),
+        );
+        expect(controller.liveInfo.socBms0319Percent, 60);
+        expect(controller.liveInfo.batteryTempC, 25);
+
+        await controller.stop();
+      });
+
+      test('a group and a single exchange for one signal give the newer '
+          'reception, in either exchange order', () async {
+        final newerSingle = single(VehicleSignalIds.batteryTemp, [
+          0x02,
+          0x10,
+        ], const Duration(seconds: 5));
+        final olderGroup = coreExchange(const Duration(seconds: 10));
+        final newerGroup = coreExchange(const Duration(seconds: 5));
+        final olderSingle = single(VehicleSignalIds.batteryTemp, [
+          0x02,
+          0x10,
+        ], const Duration(seconds: 10));
+
+        for (final exchanges in [
+          [olderGroup, newerSingle],
+          [newerSingle, olderGroup],
+        ]) {
+          await startWith(exchanges, grouped: true);
+          expect(controller.liveInfo.batteryTempC, 26);
+          expect(
+            controller
+                .vehicleData
+                .samples[VehicleSignalIds.batteryTemp]!
+                .receivedAt
+                .toUtc(),
+            now.subtract(const Duration(seconds: 5)),
+          );
+          await controller.stop();
+        }
+        for (final exchanges in [
+          [newerGroup, olderSingle],
+          [olderSingle, newerGroup],
+        ]) {
+          await startWith(exchanges, grouped: true);
+          expect(controller.liveInfo.batteryTempC, 25);
+          await controller.stop();
+        }
       });
 
       test('an extra DID answered in a group is not shown as a live '

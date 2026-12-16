@@ -94,14 +94,15 @@ class DecodedLiveState {
 /// [LiveSignalSpec.freshnessWindow] under [settings]; an older one, or one
 /// without a receive time, is left null. The 12 V battery's is exempt, and
 /// every positive payload is returned in [DecodedLiveState.samples]
-/// regardless of age. [plannedGroupedReads] are the running recording's
-/// grouped reads by signal id; [previousSpeedReadAt] is the reception time
-/// of the speed reading decoded by the snapshot before.
+/// regardless of age. An exchange of a [groupableBmsReads] request is split
+/// into its members, whether or not the plan carries it; when a signal is
+/// answered twice, the later reception wins and the earlier of a tie stays.
+/// [previousSpeedReadAt] is the reception time of the speed reading decoded
+/// by the snapshot before.
 DecodedLiveState decodeLiveState(
   List<ObdSignalExchangeMessage> exchanges, {
   required DateTime now,
   required AppSettings settings,
-  required Map<String, GroupedRead> plannedGroupedReads,
   required DateTime? previousSpeedReadAt,
 }) {
   int? speedKmh;
@@ -117,11 +118,15 @@ DecodedLiveState decodeLiveState(
   DateTime? newSpeedReadAt;
   ({Battery12vReading reading, DateTime at})? battery12v;
   final samples = <LiveSample>[];
+  final acceptedAt = <String, DateTime>{};
   var speedReadAt = previousSpeedReadAt;
 
   // The one place a live signal's payload is taken in, whether it came
   // from its own read or out of a grouped one.
   void accept(String signalId, Uint8List payload, DateTime receivedAt) {
+    final previousAt = acceptedAt[signalId];
+    if (previousAt != null && !receivedAt.isAfter(previousAt)) return;
+    acceptedAt[signalId] = receivedAt;
     samples.add((signalId: signalId, payload: payload, receivedAt: receivedAt));
     if (signalId != battery12vSignalId &&
         now.difference(receivedAt) >
@@ -169,7 +174,7 @@ DecodedLiveState decodeLiveState(
       continue;
     }
     final receivedAt = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
-    if (plannedGroupedReads[exchange.signalId] case final read?) {
+    if (groupableBmsReadsBySignalId[exchange.signalId] case final read?) {
       final payloads = splitGroupedReadReply(
         command: read.command,
         response: raw,

@@ -206,11 +206,6 @@ class RecordingController extends ChangeNotifier {
 
   final VehicleDataStore _vehicleData = VehicleDataStore();
 
-  /// The grouped reads the running recording's plan carries, by signal id;
-  /// fixed when the plan is built, so a settings change mid-recording does
-  /// not change how the replies are read.
-  Map<String, GroupedRead> _plannedGroupedReads = const {};
-
   /// The last sample of every live signal read during this recording,
   /// however old, with the planned intervals that tell when a sample went
   /// stale. Unlike [liveInfo] it survives reads that fail or answer late;
@@ -1269,9 +1264,6 @@ class RecordingController extends ChangeNotifier {
         RecordingPhase.recording,
         adapter.advertisedName ?? adapter.handle,
       );
-      _plannedGroupedReads = {
-        for (final read in groupedReads) read.signalId: read,
-      };
       _startTicking();
       _startDiscovery(discoveryState, {
         for (final module in plan.modules) module.moduleId,
@@ -1355,7 +1347,6 @@ class RecordingController extends ChangeNotifier {
     _tyreWatchTimer?.cancel();
     _tyreWatchTimer = null;
     _liveInfo = LiveVehicleInfo.empty;
-    _plannedGroupedReads = const {};
     _speedReadAt = null;
     _linkState = null;
     _connectionStatus = null;
@@ -1894,9 +1885,7 @@ class RecordingController extends ChangeNotifier {
   /// state exchanges carry, for [_pollConnectionStatus].
   Future<void> _pollLiveState() async {
     try {
-      final state = await _bridge.liveState(
-        liveStateSignalIds(_plannedGroupedReads),
-      );
+      final state = await _bridge.liveState(liveStateSignalIds());
       // A poll in flight when ticking stopped must not refill what ending
       // the recording just cleared.
       if (_tickTimer == null) return;
@@ -1906,7 +1895,6 @@ class RecordingController extends ChangeNotifier {
         state.exchanges,
         now: now,
         settings: _settings,
-        plannedGroupedReads: _plannedGroupedReads,
         previousSpeedReadAt: _speedReadAt,
       );
       for (final sample in decoded.samples) {
