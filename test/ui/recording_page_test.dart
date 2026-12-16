@@ -9,6 +9,7 @@ import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/session/experiments.dart';
 import 'package:didscout_app/session/session_markers.dart';
 import 'package:didscout_app/ui/recording_page.dart';
+import 'package:didscout_app/ui/vehicle_data_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:obdbridge/obdbridge.dart';
@@ -132,6 +133,20 @@ class _FakeNativeObdApi extends NativeObdApi {
             ),
         ],
       );
+}
+
+/// Accepts every one-shot batch and keeps its steps.
+class _OneShotNativeObdApi extends _FakeNativeObdApi {
+  final List<List<ObdStepMessage>> enqueued = [];
+
+  @override
+  Future<ObdOneShotEnqueueResultMessage> enqueueOneShot(
+    List<ObdModuleMessage> modules,
+    List<ObdStepMessage> steps,
+  ) async {
+    enqueued.add(steps);
+    return ObdOneShotEnqueueResultMessage.accepted;
+  }
 }
 
 RecordingController _fakeController({
@@ -343,6 +358,54 @@ void main() {
 
     expect(find.widgetWithText(AppBar, 'Vehicle data'), findsOneWidget);
     expect(find.text('No live data'), findsOneWidget);
+  });
+
+  testWidgets('opening the vehicle data page again while the previous one '
+      'is still leaving keeps its reads running until the last one is gone', (
+    tester,
+  ) async {
+    final fakeNative = _OneShotNativeObdApi();
+    final controller = _fakeController(fakeNative: fakeNative);
+    await pumpPage(tester, controller: controller);
+    await _startRecording(tester, controller);
+
+    /// Answers the reads of the latest batch, so that the next tick has
+    /// reads to queue.
+    void answerLatestBatch() {
+      for (final step in fakeNative.enqueued.last) {
+        controller.deliverOneShotResultForTesting(
+          ObdSignalExchangeMessage(
+            signalId: step.signalId,
+            transport: ObdTransportStatusMessage.timeout,
+          ),
+        );
+      }
+    }
+
+    await tester.tap(find.byTooltip('Vehicle data'));
+    await tester.pumpAndSettle();
+    expect(fakeNative.enqueued, hasLength(1));
+    answerLatestBatch();
+
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(VehicleDataPage), findsOneWidget);
+    await tester.tap(find.byTooltip('Vehicle data'));
+    await tester.pump();
+    expect(find.byType(VehicleDataPage, skipOffstage: false), findsNWidgets(2));
+    await tester.pumpAndSettle();
+    expect(find.byType(VehicleDataPage), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 10));
+    expect(fakeNative.enqueued, hasLength(2));
+    answerLatestBatch();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(VehicleDataPage), findsNothing);
+    await tester.pump(const Duration(seconds: 10));
+    expect(fakeNative.enqueued, hasLength(2));
   });
 
   testWidgets('Stop asks first, hides sharing while recording, and the '

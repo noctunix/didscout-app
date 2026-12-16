@@ -82,6 +82,11 @@ class _RecordingPageState extends State<RecordingPage> {
   bool _lastReminderVisible = false;
   PowerRecordingCoordinator? _powerCoordinator;
 
+  // Two instances overlap when the page is opened again while the previous
+  // one is still leaving: the new one reports visible before the old one
+  // reports hidden.
+  int _visibleVehicleDataPages = 0;
+
   // Keeps the tiles' entry ages current; while recording, every live poll
   // rebuilds the page anyway.
   late final Timer _ageTicker;
@@ -134,6 +139,11 @@ class _RecordingPageState extends State<RecordingPage> {
     );
   }
 
+  void _vehicleDataVisibilityChanged(bool visible) {
+    _visibleVehicleDataPages += visible ? 1 : -1;
+    _controller.setVehicleDataVisible(_visibleVehicleDataPages > 0);
+  }
+
   Future<void> _openVehicleData() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -148,7 +158,7 @@ class _RecordingPageState extends State<RecordingPage> {
           connection: () => _controller.connectionStatus,
           onRefresh: _controller.refreshVehicleData,
           refreshing: () => _controller.vehicleDataRefreshPending,
-          onVisibilityChanged: _controller.setVehicleDataVisible,
+          onVisibilityChanged: _vehicleDataVisibilityChanged,
         ),
       ),
     );
