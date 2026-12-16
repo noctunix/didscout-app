@@ -145,6 +145,28 @@ Uint8List? decodePositivePayload(
 ) {
   final expected = _hexToBytes(command.toUpperCase());
   final prefix = [expected[0] + 0x40, ...expected.sublist(1)];
+  return _payloadAfter(prefix, command, response, responder);
+}
+
+/// Like [decodePositivePayload], but checks only the positive service
+/// identifier (`command`'s first byte plus `0x40`) and returns everything
+/// after it, so the caller can walk a reply that carries several records
+/// for one request, e.g. a ReadDataByIdentifier request with several DIDs.
+Uint8List? decodePositiveServiceReply(
+  String command,
+  String response,
+  String? responder,
+) {
+  final service = int.parse(command.substring(0, 2), radix: 16);
+  return _payloadAfter([service + 0x40], command, response, responder);
+}
+
+Uint8List? _payloadAfter(
+  List<int> prefix,
+  String command,
+  String response,
+  String? responder,
+) {
   for (final message in parseIsotp(command, response).messages) {
     if (responder != null && !responderMatches(message.header, responder)) {
       continue;
