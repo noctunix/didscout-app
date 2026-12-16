@@ -26,7 +26,8 @@ const int _leftColumnGroups = 2;
 
 /// Every value the recording has read so far, in groups, with how old and
 /// how trustworthy each one is. Rebuilds whenever [listenable] notifies and
-/// every ten seconds.
+/// every ten seconds. Most values are read only while the page is on
+/// screen, which it reports through its `onVisibilityChanged` callback.
 class VehicleDataPage extends StatefulWidget {
   /// Creates the page.
   ///
@@ -35,12 +36,18 @@ class VehicleDataPage extends StatefulWidget {
   /// given time. [recording] tells whether a recording is running; without
   /// one the page shows its empty state and does not call [groups].
   /// [connection] returns the recording's connection status, if known.
+  /// [onRefresh] asks for a fresh read of everything, [refreshing] tells
+  /// whether one is under way, and [onVisibilityChanged] hears when the
+  /// page comes on screen or leaves it.
   const VehicleDataPage({
     super.key,
     required this.listenable,
     required this.groups,
     required this.recording,
     required this.connection,
+    required this.onRefresh,
+    required this.refreshing,
+    required this.onVisibilityChanged,
   });
 
   final Listenable listenable;
@@ -48,41 +55,116 @@ class VehicleDataPage extends StatefulWidget {
   final bool Function() recording;
   final ConnectionStatus? Function() connection;
 
+  /// Asks for a fresh read of everything; completes when the answers are
+  /// in or the owner gave up. Never throws.
+  final Future<void> Function() onRefresh;
+
+  /// Whether a read asked for through [onRefresh] is under way. Read on
+  /// every build, like [recording].
+  final bool Function() refreshing;
+
+  /// Called with true when the page is on screen and the app is in the
+  /// foreground, with false otherwise. Never reports the same value twice
+  /// in a row.
+  final void Function(bool visible) onVisibilityChanged;
+
   @override
   State<VehicleDataPage> createState() => _VehicleDataPageState();
 }
 
-class _VehicleDataPageState extends State<VehicleDataPage> {
+class _VehicleDataPageState extends State<VehicleDataPage>
+    with WidgetsBindingObserver {
   late final Timer _refresh;
+  bool _onScreen = false;
+  bool _foreground = true;
+  bool _reported = false;
 
   @override
   void initState() {
     super.initState();
     _refresh = Timer.periodic(_refreshInterval, (_) => setState(() {}));
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    _foreground = _isForeground(binding.lifecycleState);
+    binding.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _onScreen = true;
+      _report();
+    });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _refresh.cancel();
+    _onScreen = false;
+    _report();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Vehicle data')),
-    body: ListenableBuilder(
-      listenable: widget.listenable,
-      builder: (context, _) {
-        if (!widget.recording()) return const _EmptyState();
-        final now = DateTime.now();
-        return _VehicleDataList(
-          groups: widget.groups(now),
-          now: now,
-          connection: widget.connection(),
-        );
-      },
-    ),
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) return;
+    _foreground = _isForeground(state);
+    _report();
+  }
+
+  static bool _isForeground(AppLifecycleState? state) => switch (state) {
+    AppLifecycleState.hidden ||
+    AppLifecycleState.paused ||
+    AppLifecycleState.detached => false,
+    _ => true,
+  };
+
+  void _report() {
+    final visible = _onScreen && _foreground;
+    if (visible == _reported) return;
+    _reported = visible;
+    widget.onVisibilityChanged(visible);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.listenable,
+    builder: (context, _) {
+      final recording = widget.recording();
+      final refreshing = widget.refreshing();
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Vehicle data'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh',
+              onPressed: recording && !refreshing
+                  ? () => unawaited(widget.onRefresh())
+                  : null,
+            ),
+          ],
+          bottom: refreshing
+              ? PreferredSize(
+                  preferredSize: const Size.fromHeight(2),
+                  child: Semantics(
+                    label: 'Refreshing',
+                    child: const LinearProgressIndicator(minHeight: 2),
+                  ),
+                )
+              : null,
+        ),
+        body: recording ? _list() : const _EmptyState(),
+      );
+    },
   );
+
+  Widget _list() {
+    final now = DateTime.now();
+    return _VehicleDataList(
+      groups: widget.groups(now),
+      now: now,
+      connection: widget.connection(),
+      onRefresh: widget.onRefresh,
+    );
+  }
 }
 
 class _EmptyState extends StatelessWidget {
@@ -123,15 +205,18 @@ class _VehicleDataList extends StatelessWidget {
     required this.groups,
     required this.now,
     required this.connection,
+    required this.onRefresh,
   });
 
   final List<VehicleDataGroup> groups;
   final DateTime now;
   final ConnectionStatus? connection;
+  final Future<void> Function() onRefresh;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     final wide = MediaQuery.sizeOf(context).width >= 600;
     final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.3;
     final rows = [for (final group in groups) ...group.rows];
@@ -166,32 +251,43 @@ class _VehicleDataList extends StatelessWidget {
       for (final group in groups) _GroupCard(group: group, now: now),
     ];
     return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (banner != null) ...[banner, const SizedBox(height: 16)],
-          if (glance.isNotEmpty) ...[
-            const _SectionHeader('At a glance'),
+      child: RefreshIndicator(
+        onRefresh: onRefresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (banner != null) ...[banner, const SizedBox(height: 16)],
+            Text(
+              'Values are read while this page is open.',
+              style: textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
             const SizedBox(height: 8),
-            ..._tileRows(glance, glanceColumns),
-            const SizedBox(height: 24),
+            if (glance.isNotEmpty) ...[
+              const _SectionHeader('At a glance'),
+              const SizedBox(height: 8),
+              ..._tileRows(glance, glanceColumns),
+              const SizedBox(height: 24),
+            ],
+            if (wide)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _GroupColumn(cards.take(_leftColumnGroups).toList()),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: _GroupColumn(cards.skip(_leftColumnGroups).toList()),
+                  ),
+                ],
+              )
+            else
+              _GroupColumn(cards),
           ],
-          if (wide)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: _GroupColumn(cards.take(_leftColumnGroups).toList()),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _GroupColumn(cards.skip(_leftColumnGroups).toList()),
-                ),
-              ],
-            )
-          else
-            _GroupColumn(cards),
-        ],
+        ),
       ),
     );
   }
@@ -329,6 +425,7 @@ const Map<String, String> _spokenUnits = {
   '°C': 'degrees Celsius',
   '%': 'percent',
   'bar': 'bar',
+  'rpm': 'revolutions per minute',
 };
 
 final RegExp _unitAfterNumber = RegExp(

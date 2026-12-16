@@ -104,6 +104,9 @@ void main() {
     bool recording = true,
     ConnectionStatus? connection,
     Listenable? listenable,
+    Future<void> Function()? onRefresh,
+    bool Function()? refreshing,
+    void Function(bool visible)? onVisibilityChanged,
   }) => tester.pumpWidget(
     MaterialApp(
       home: VehicleDataPage(
@@ -111,9 +114,15 @@ void main() {
         groups: groups,
         recording: () => recording,
         connection: () => connection,
+        onRefresh: onRefresh ?? () async {},
+        refreshing: refreshing ?? () => false,
+        onVisibilityChanged: onVisibilityChanged ?? (_) {},
       ),
     ),
   );
+
+  IconButton refreshButton(WidgetTester tester) =>
+      tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.refresh));
 
   void setSize(WidgetTester tester, Size size) {
     tester.view.physicalSize = size;
@@ -567,6 +576,187 @@ void main() {
       tester.getTopLeft(find.text('Tyres')).dx,
       tester.getTopLeft(find.text('Charging')).dx,
     );
+  });
+
+  testWidgets('the page reports itself visible once after the first frame '
+      'and hidden when it is popped', (tester) async {
+    final reports = <bool>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => VehicleDataPage(
+                  listenable: ValueNotifier(0),
+                  groups: _fullData,
+                  recording: () => true,
+                  connection: () => null,
+                  onRefresh: () async {},
+                  refreshing: () => false,
+                  onVisibilityChanged: reports.add,
+                ),
+              ),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    expect(reports, isEmpty);
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(reports, [true]);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(reports, [true, false]);
+  });
+
+  testWidgets('the app leaving and returning to the foreground is reported '
+      'once each, and inactive is ignored', (tester) async {
+    final reports = <bool>[];
+    await pumpPage(tester, _fullData, onVisibilityChanged: reports.add);
+    expect(reports, [true]);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(reports, [true]);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(reports, [true, false]);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    expect(reports, [true, false]);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(reports, [true, false, true]);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(reports, [true, false, true]);
+  });
+
+  testWidgets('the Refresh action asks for a fresh read', (tester) async {
+    var refreshes = 0;
+    await pumpPage(tester, _fullData, onRefresh: () async => refreshes++);
+
+    await tester.tap(find.byTooltip('Refresh'));
+    await tester.pump();
+
+    expect(refreshes, 1);
+  });
+
+  testWidgets('the Refresh action is disabled while a read is under way', (
+    tester,
+  ) async {
+    await pumpPage(tester, _fullData, refreshing: () => true);
+
+    expect(refreshButton(tester).onPressed, isNull);
+  });
+
+  testWidgets('the Refresh action is disabled without a recording', (
+    tester,
+  ) async {
+    await pumpPage(tester, _fullData, recording: false);
+
+    expect(refreshButton(tester).onPressed, isNull);
+  });
+
+  testWidgets('the Refresh action is enabled while recording and idle', (
+    tester,
+  ) async {
+    await pumpPage(tester, _fullData);
+
+    expect(refreshButton(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('pulling the list down asks for a fresh read', (tester) async {
+    var refreshes = 0;
+    await pumpPage(
+      tester,
+      (now) => [
+        VehicleDataGroup('Drive', [_row('Speed', now, value: '42 km/h')]),
+      ],
+      onRefresh: () async => refreshes++,
+    );
+
+    await tester.fling(find.byType(ListView), const Offset(0, 300), 1000);
+    await tester.pumpAndSettle();
+
+    expect(refreshes, 1);
+  });
+
+  testWidgets('the progress indicator shows only while refreshing, and '
+      'follows the listenable', (tester) async {
+    final handle = tester.ensureSemantics();
+    final notifier = ValueNotifier(0);
+    var refreshing = false;
+    await pumpPage(
+      tester,
+      _fullData,
+      listenable: notifier,
+      refreshing: () => refreshing,
+    );
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.bySemanticsLabel('Refreshing'), findsNothing);
+
+    refreshing = true;
+    notifier.value++;
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.bySemanticsLabel('Refreshing'), findsOneWidget);
+    expect(tester.getSize(find.byType(LinearProgressIndicator)).height, 2);
+    expect(
+      tester.getTopLeft(find.byType(LinearProgressIndicator)).dy,
+      tester.getBottomLeft(find.byType(AppBar)).dy - 2,
+    );
+
+    refreshing = false;
+    notifier.value++;
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    handle.dispose();
+  });
+
+  testWidgets('the hint line is shown while recording and absent in the '
+      'empty state', (tester) async {
+    await pumpPage(tester, _fullData);
+    expect(
+      find.text('Values are read while this page is open.'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .getTopLeft(find.text('Values are read while this page is open.'))
+          .dy,
+      lessThan(tester.getTopLeft(find.text('At a glance')).dy),
+    );
+
+    await pumpPage(tester, _fullData, recording: false);
+    expect(find.text('Values are read while this page is open.'), findsNothing);
+  });
+
+  testWidgets('a value in rpm is spoken in full and a unit-less negative '
+      'integer with "minus"', (tester) async {
+    final handle = tester.ensureSemantics();
+    await pumpPage(
+      tester,
+      (now) => [
+        VehicleDataGroup('Drive', [
+          _row('Motor speed', now, value: '8395 rpm'),
+          _row('Cycle balance', now, value: '-315'),
+          _row('Counter', now, value: '1740'),
+        ]),
+      ],
+    );
+
+    expect(
+      find.bySemanticsLabel('Motor speed, 8395 revolutions per minute'),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel('Cycle balance, minus 315'), findsOneWidget);
+    expect(find.bySemanticsLabel('Counter, 1740'), findsOneWidget);
+    handle.dispose();
   });
 
   testWidgets('every row keeps a touch target of at least 48 dp', (
