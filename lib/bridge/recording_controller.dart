@@ -358,7 +358,7 @@ const Duration _vehicleDataSlowInterval = Duration(seconds: 60);
 
 const int _vehicleDataFullEveryTicks = 6;
 
-/// How long a refresh counts as pending without all its results.
+/// How long a manual refresh counts as pending without all its results.
 const Duration _defaultVehicleDataRefreshTimeout = Duration(seconds: 15);
 
 /// The signals read as priority one-shots while the vehicle data page is
@@ -473,11 +473,12 @@ const Map<String, _OnDemandSignal> _onDemandSignals = {
   ),
 };
 
-/// One batch of on-demand reads awaiting its results.
-class _VehicleDataBatch {
-  _VehicleDataBatch(this.remaining);
+/// A manual refresh of the vehicle data awaiting its results.
+class _VehicleDataRefresh {
+  _VehicleDataRefresh(this.remaining);
 
-  /// Signal ids of the batch's reads not answered yet.
+  /// Signal ids the refresh still waits for: their own read is queued or
+  /// about to be.
   final Set<String> remaining;
   final Completer<void> done = Completer<void>();
   Timer? timeout;
@@ -780,14 +781,27 @@ class RecordingController extends ChangeNotifier {
   bool _vehicleDataVisible = false;
   Timer? _vehicleDataTimer;
 
-  /// Timer ticks since the last full batch.
+  /// Timer ticks since the last full batch was accepted.
   int _vehicleDataTicks = 0;
-  _VehicleDataBatch? _vehicleDataBatch;
 
-  /// Own on-demand reads queued and not answered yet, by signal id: a
-  /// result is told apart from discovery's read of the same DID only by
-  /// this count.
-  final Map<String, int> _ownOnDemandReads = {};
+  /// Whether the next batch reads every signal, not only the fast ones;
+  /// stays set until the bridge has accepted such a batch.
+  bool _vehicleDataFullDue = false;
+  _VehicleDataRefresh? _vehicleDataRefresh;
+
+  /// Signal ids of the own on-demand reads the bridge accepted and has not
+  /// answered yet: a result is told apart from discovery's read of the
+  /// same DID only by this set. A read stays in it until its result
+  /// arrives, however late, or the recording ends.
+  final Set<String> _ownOnDemandReads = {};
+
+  /// Signal ids of the on-demand reads handed to the bridge whose enqueue
+  /// call has not returned yet.
+  final Set<String> _onDemandEnqueueing = {};
+
+  /// Counts the recordings ended so far, so that an enqueue call answered
+  /// after its recording ended is recognised.
+  int _onDemandEpoch = 0;
 
   /// The ids of the modules the running recording's sidecar names.
   Set<String>? _sidecarModuleIds;
@@ -1974,13 +1988,8 @@ class RecordingController extends ChangeNotifier {
     ObdSignalExchangeMessage result,
   ) {
     final held = _holdOnDemandExchange(signal, result);
-    if (_takeOwnOnDemandRead(result.signalId)) {
-      final batch = _vehicleDataBatch;
-      if (batch != null &&
-          batch.remaining.remove(result.signalId) &&
-          batch.remaining.isEmpty) {
-        _finishVehicleDataBatch(batch);
-      }
+    if (_ownOnDemandReads.remove(result.signalId)) {
+      _settleVehicleDataRefresh([result.signalId]);
     } else {
       _discoveryExecutor?.deliverOneShotResult(result);
     }
@@ -2013,27 +2022,16 @@ class RecordingController extends ChangeNotifier {
     return true;
   }
 
-  /// Whether [signalId] has an own read outstanding, which one result then
-  /// answers.
-  bool _takeOwnOnDemandRead(String signalId) {
-    final outstanding = _ownOnDemandReads[signalId];
-    if (outstanding == null) return false;
-    if (outstanding == 1) {
-      _ownOnDemandReads.remove(signalId);
-    } else {
-      _ownOnDemandReads[signalId] = outstanding - 1;
-    }
-    return true;
-  }
-
   /// Reports whether the vehicle data page is on screen, given as
   /// [visible]. While it is and a recording is running, a timer of 10 s
   /// reads the fast signals of [_onDemandSignals] on every tick and all of
   /// them on every [_vehicleDataFullEveryTicks]th, as priority one-shots;
-  /// a full batch is queued at once. A tick is skipped while the previous
-  /// batch is pending. Neither the timer nor any read exists while the page
-  /// is hidden or nothing is recording, and a recording that starts while
-  /// the flag is still set starts them.
+  /// a full batch is queued at once. A batch leaves out every signal whose
+  /// previous read has not been answered yet, and a full batch the bridge
+  /// refuses is tried again on every tick until one is accepted. Neither
+  /// the timer nor any new read exists while the page is hidden or nothing
+  /// is recording, and a recording that starts while the flag is still set
+  /// starts them.
   ///
   /// Does not notify listeners before it returns, so it may be called from
   /// a widget's `dispose` or a post-frame callback. Throws nothing: a read
@@ -2043,21 +2041,39 @@ class RecordingController extends ChangeNotifier {
     _syncVehicleDataReads();
   }
 
-  /// Whether a vehicle data batch has been queued and not all its results
-  /// have arrived, nor [_defaultVehicleDataRefreshTimeout] passed.
-  /// Listeners are notified when this changes.
-  bool get vehicleDataRefreshPending => _vehicleDataBatch != null;
+  /// Whether a refresh asked for through [refreshVehicleData] is under
+  /// way: neither have all the reads it waits for reported a result, nor
+  /// has [_defaultVehicleDataRefreshTimeout] passed. The batches the timer
+  /// of [setVehicleDataVisible] queues by itself never set it. Listeners
+  /// are notified when this changes.
+  bool get vehicleDataRefreshPending => _vehicleDataRefresh != null;
 
   /// Reads all of [_onDemandSignals] now, as one batch of priority
-  /// one-shots. Does nothing outside a recording. While a batch is still
-  /// pending, returns that batch's future instead of queueing another.
+  /// one-shots; a signal whose previous read has not been answered yet is
+  /// not queued again, the refresh waits for that read instead. Does
+  /// nothing outside a recording. While a refresh is still pending,
+  /// returns that refresh's future instead of starting another.
   ///
-  /// Returns a future that completes once every read of the batch has
-  /// reported a result, whatever its transport outcome, or after 15 s,
-  /// whichever is first. It never completes with an error: a batch the
-  /// bridge refuses (queue full, no recording, a platform exception) just
-  /// completes at once.
-  Future<void> refreshVehicleData() => _requestVehicleData(full: true);
+  /// Returns a future that completes once every signal has reported the
+  /// result of its read, whatever its transport outcome, or after 15 s,
+  /// whichever is first. It never completes with an error: reads the
+  /// bridge refuses (queue full, no recording, a platform exception) are
+  /// just not waited for, and are tried again on the next tick of the
+  /// timer of [setVehicleDataVisible], if that timer runs.
+  Future<void> refreshVehicleData() {
+    if (_phase != RecordingPhase.recording) return Future.value();
+    if (_vehicleDataRefresh case final pending?) return pending.done.future;
+    final refresh = _VehicleDataRefresh({..._onDemandSignals.keys});
+    refresh.timeout = Timer(
+      _vehicleDataRefreshTimeout,
+      () => _finishVehicleDataRefresh(refresh),
+    );
+    _vehicleDataRefresh = refresh;
+    _vehicleDataFullDue = true;
+    notifyListeners();
+    unawaited(_requestVehicleData());
+    return refresh.done.future;
+  }
 
   void _syncVehicleDataReads() {
     if (!_vehicleDataVisible || _phase != RecordingPhase.recording) {
@@ -2066,11 +2082,12 @@ class RecordingController extends ChangeNotifier {
     }
     if (_vehicleDataTimer != null) return;
     _vehicleDataTicks = 0;
+    _vehicleDataFullDue = true;
     _vehicleDataTimer = Timer.periodic(
       _vehicleDataInterval,
       (_) => _onVehicleDataTick(),
     );
-    unawaited(_requestVehicleData(full: true));
+    unawaited(_requestVehicleData());
   }
 
   void _stopVehicleDataTimer() {
@@ -2078,34 +2095,33 @@ class RecordingController extends ChangeNotifier {
     _vehicleDataTimer = null;
   }
 
-  /// A full batch is due every [_vehicleDataFullEveryTicks] ticks; one
-  /// skipped because the previous batch is pending stays due.
   void _onVehicleDataTick() {
     _vehicleDataTicks++;
-    if (_vehicleDataBatch != null) return;
-    final full = _vehicleDataTicks >= _vehicleDataFullEveryTicks;
-    if (full) _vehicleDataTicks = 0;
-    unawaited(_requestVehicleData(full: full));
+    if (_vehicleDataTicks >= _vehicleDataFullEveryTicks) {
+      _vehicleDataFullDue = true;
+    }
+    unawaited(_requestVehicleData());
   }
 
-  Future<void> _requestVehicleData({required bool full}) async {
+  /// Queues one batch: every signal when a full batch is due, else the
+  /// fast ones, leaving out those whose own read is still outstanding, so
+  /// that at most one read per signal is ever queued. Queues nothing when
+  /// that leaves no signal. The reads count as own only once the bridge
+  /// has accepted them.
+  Future<void> _requestVehicleData() async {
     if (_phase != RecordingPhase.recording) return;
-    final pending = _vehicleDataBatch;
-    if (pending != null) return pending.done.future;
+    final full = _vehicleDataFullDue;
     final signals = [
       for (final signal in _onDemandSignals.entries)
-        if (full || signal.value.fast) signal,
+        if ((full || signal.value.fast) &&
+            !_ownOnDemandReads.contains(signal.key) &&
+            !_onDemandEnqueueing.contains(signal.key))
+          signal,
     ];
-    final batch = _VehicleDataBatch({for (final s in signals) s.key});
-    _vehicleDataBatch = batch;
-    for (final signalId in batch.remaining) {
-      _ownOnDemandReads.update(signalId, (n) => n + 1, ifAbsent: () => 1);
-    }
-    batch.timeout = Timer(
-      _vehicleDataRefreshTimeout,
-      () => _finishVehicleDataBatch(batch),
-    );
-    scheduleMicrotask(notifyListeners);
+    if (signals.isEmpty) return;
+    final signalIds = {for (final s in signals) s.key};
+    _onDemandEnqueueing.addAll(signalIds);
+    final epoch = _onDemandEpoch;
     final moduleIds = {for (final s in signals) s.value.moduleId};
     final modules = [for (final id in moduleIds) _onDemandModule(id)];
     var accepted = false;
@@ -2126,12 +2142,18 @@ class RecordingController extends ChangeNotifier {
     } catch (_) {
       // Queue full, no link or no recording: nothing to wait for.
     }
+    if (epoch != _onDemandEpoch) return;
+    _onDemandEnqueueing.removeAll(signalIds);
     if (!accepted) {
-      _finishVehicleDataBatch(batch);
-    } else if (identical(_vehicleDataBatch, batch)) {
-      _recordOnDemandModules(moduleIds);
+      _settleVehicleDataRefresh(signalIds);
+      return;
     }
-    return batch.done.future;
+    _ownOnDemandReads.addAll(signalIds);
+    if (full) {
+      _vehicleDataFullDue = false;
+      _vehicleDataTicks = 0;
+    }
+    _recordOnDemandModules(moduleIds);
   }
 
   /// Names [moduleIds] in the sidecar when it does not yet, so the batch's
@@ -2151,16 +2173,22 @@ class RecordingController extends ChangeNotifier {
     ]);
   }
 
-  /// Ends [batch], if it is still the pending one: its unanswered reads no
-  /// longer count as own, so a late result is treated as any other.
-  void _finishVehicleDataBatch(_VehicleDataBatch batch) {
-    if (!identical(_vehicleDataBatch, batch)) return;
-    batch.timeout?.cancel();
-    _vehicleDataBatch = null;
-    for (final signalId in batch.remaining) {
-      _takeOwnOnDemandRead(signalId);
-    }
-    batch.done.complete();
+  /// Tells the pending manual refresh, if any, that it need not wait for
+  /// [signalIds] any longer, and ends it once it waits for none.
+  void _settleVehicleDataRefresh(Iterable<String> signalIds) {
+    final refresh = _vehicleDataRefresh;
+    if (refresh == null) return;
+    refresh.remaining.removeAll(signalIds);
+    if (refresh.remaining.isEmpty) _finishVehicleDataRefresh(refresh);
+  }
+
+  /// Ends [refresh], if it is still the pending one. The reads it waited
+  /// for stay own until their results arrive.
+  void _finishVehicleDataRefresh(_VehicleDataRefresh refresh) {
+    if (!identical(_vehicleDataRefresh, refresh)) return;
+    refresh.timeout?.cancel();
+    _vehicleDataRefresh = null;
+    refresh.done.complete();
     notifyListeners();
   }
 
@@ -2575,8 +2603,13 @@ class RecordingController extends ChangeNotifier {
       _oneShotEventsAttached = false;
     }
     _stopVehicleDataTimer();
-    if (_vehicleDataBatch case final batch?) _finishVehicleDataBatch(batch);
+    if (_vehicleDataRefresh case final refresh?) {
+      _finishVehicleDataRefresh(refresh);
+    }
+    _vehicleDataFullDue = false;
     _ownOnDemandReads.clear();
+    _onDemandEnqueueing.clear();
+    _onDemandEpoch++;
     _sidecarModuleIds = null;
     _tyreHeld.clear();
     _battery12vHeld = null;

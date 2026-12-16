@@ -132,8 +132,13 @@ class _FakeNativeObdApi extends NativeObdApi {
     return result;
   }
 
-  /// Every module/step batch accepted through [enqueueOneShot].
+  /// Every module/step batch handed to [enqueueOneShot], whatever it
+  /// answered.
   final List<(List<ObdModuleMessage>, List<ObdStepMessage>)> enqueued = [];
+
+  /// When set, [enqueueOneShot] waits for it before answering -- holds an
+  /// enqueue in flight for as long as a test needs.
+  Completer<void>? enqueueGate;
 
   @override
   Future<ObdOneShotEnqueueResultMessage> enqueueOneShot(
@@ -141,6 +146,8 @@ class _FakeNativeObdApi extends NativeObdApi {
     List<ObdStepMessage> steps,
   ) async {
     enqueued.add((modules, steps));
+    final gate = enqueueGate;
+    if (gate != null) await gate.future;
     return enqueueResult;
   }
 
@@ -1610,12 +1617,31 @@ void main() {
           transport: ObdTransportStatusMessage.timeout,
         );
 
+    /// What native reports for a queued read it gives up, as when the
+    /// poller stops.
+    ObdSignalExchangeMessage cancelled(String signalId) =>
+        ObdSignalExchangeMessage(
+          signalId: signalId,
+          transport: ObdTransportStatusMessage.cancelled,
+        );
+
     /// 0588 at 1200 ampere-seconds net charge.
     ObdSignalExchangeMessage netCharge() =>
         reply(VehicleSignalIds.netCharge, [0x80, 0x00, 0x04, 0xB0]);
 
+    /// A discovery state that knows the battery management ECU and has
+    /// found the module voltages DID on it.
+    DiscoveryState bmsState() => DiscoveryState()
+      ..ecus['vag29-7B'] = EcuInfo(
+        requestHeader: '17FC007B',
+        responseHeader: '17FE007B',
+        protocol: 7,
+        discovered: {'2711'},
+      );
+
     Future<void> startRecording({
       bool scout = false,
+      DiscoveryState? state,
       Duration interval = const Duration(hours: 1),
       Duration timeout = const Duration(seconds: 15),
     }) async {
@@ -1630,10 +1656,13 @@ void main() {
         clock: () => now,
         vehicleDataInterval: interval,
         vehicleDataRefreshTimeout: timeout,
+        // These tests deliver every result themselves; a discovery round
+        // of its own would add batches to what they count.
+        discoveryPumpInterval: const Duration(hours: 1),
         loadSettings: () async => const AppSettings.defaultValues().copyWith(
           scoutWhileRecording: scout,
         ),
-        loadDiscoveryState: () async => DiscoveryState(),
+        loadDiscoveryState: () async => state ?? DiscoveryState(),
         saveDiscoveryState: (_) async {},
       );
       await controller.start();
@@ -1696,7 +1725,6 @@ void main() {
         expect(commands[VehicleSignalIds.rearMotorTorque], '220364');
         expect(commands[VehicleSignalIds.frontMotorDistance], '22086D');
         expect(commands[VehicleSignalIds.hcp1Voltage], '222008');
-        expect(controller.vehicleDataRefreshPending, isTrue);
 
         final byId = {for (final m in modules) m.moduleId: m};
         expect(
@@ -1752,8 +1780,8 @@ void main() {
       expect(signalIds(6), hasLength(20));
     });
 
-    test('a tick is skipped while the previous batch is pending, and a full '
-        'batch that fell due then is not lost', () async {
+    test('a signal whose read is unanswered is not queued again, and the '
+        'full batch that fell due meanwhile follows without it', () async {
       await startRecording();
       controller.setVehicleDataVisible(true);
       await settle();
@@ -1764,12 +1792,56 @@ void main() {
       await settle();
       expect(fakeNative.enqueued, hasLength(1));
 
-      answerBatch(0);
+      final answered = signalIds(0)..remove(VehicleSignalIds.moduleVoltages);
+      for (final signalId in answered) {
+        controller.deliverOneShotResultForTesting(timedOut(signalId));
+      }
       controller.vehicleDataTickForTesting();
       await settle();
 
       expect(fakeNative.enqueued, hasLength(2));
+      expect(fakeNative.enqueued[1].$2, hasLength(19));
+      expect(signalIds(1), answered);
+    });
+
+    test('after a refresh timed out the next tick queues nothing while its '
+        'reads are unanswered', () async {
+      await startRecording(timeout: const Duration(milliseconds: 40));
+      controller.setVehicleDataVisible(true);
+
+      await controller.refreshVehicleData();
+      expect(fakeNative.enqueued, hasLength(1));
+
+      controller.vehicleDataTickForTesting();
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+    });
+
+    test('a full batch the bridge refuses is tried again on every tick until '
+        'one is accepted', () async {
+      await startRecording();
+      fakeNative.enqueueResult =
+          ObdOneShotEnqueueResultMessage.noActiveRecording;
+      controller.setVehicleDataVisible(true);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+
+      controller.vehicleDataTickForTesting();
+      await settle();
+      expect(fakeNative.enqueued, hasLength(2));
       expect(signalIds(1), hasLength(20));
+
+      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.accepted;
+      controller.vehicleDataTickForTesting();
+      await settle();
+      expect(fakeNative.enqueued, hasLength(3));
+      expect(signalIds(2), hasLength(20));
+
+      answerBatch(2);
+      controller.vehicleDataTickForTesting();
+      await settle();
+      expect(fakeNative.enqueued, hasLength(4));
+      expect(signalIds(3), fastSignalIds);
     });
 
     test('the timer queues batches by itself while the page is visible and '
@@ -1834,7 +1906,8 @@ void main() {
       expect(controller.vehicleDataRefreshPending, isFalse);
     });
 
-    test('setVehicleDataVisible does not notify before it returns', () async {
+    test('the batches the timer queues are no refresh and notify '
+        'nobody', () async {
       await startRecording();
       var notified = 0;
       controller.addListener(() => notified++);
@@ -1842,9 +1915,63 @@ void main() {
       controller.setVehicleDataVisible(true);
       expect(notified, 0);
       await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+      expect(controller.vehicleDataRefreshPending, isFalse);
 
-      expect(notified, greaterThan(0));
+      answerBatch(0);
+      controller.vehicleDataTickForTesting();
+      await settle();
+      expect(fakeNative.enqueued, hasLength(2));
+      expect(controller.vehicleDataRefreshPending, isFalse);
+      expect(notified, 0);
+    });
+
+    test('a refresh notifies when it starts and when it ends', () async {
+      await startRecording();
+      final pending = <bool>[];
+      controller.addListener(
+        () => pending.add(controller.vehicleDataRefreshPending),
+      );
+
+      final refresh = controller.refreshVehicleData();
+      expect(pending, [true]);
+      await settle();
+      answerBatch(0);
+      await refresh;
+
+      expect(pending, [true, false]);
+    });
+
+    test('a refresh queues only the signals without an unanswered read and '
+        'waits for those reads as well', () async {
+      await startRecording();
+      controller.setVehicleDataVisible(true);
+      await settle();
+      final slowSignalIds = signalIds(0).difference(fastSignalIds);
+      for (final signalId in slowSignalIds) {
+        controller.deliverOneShotResultForTesting(timedOut(signalId));
+      }
+      var completed = false;
+
+      final refresh = controller.refreshVehicleData().then(
+        (_) => completed = true,
+      );
+      await settle();
       expect(controller.vehicleDataRefreshPending, isTrue);
+      expect(fakeNative.enqueued, hasLength(2));
+      expect(signalIds(1), slowSignalIds);
+
+      answerBatch(1);
+      await settle();
+      expect(completed, isFalse);
+      expect(controller.vehicleDataRefreshPending, isTrue);
+
+      for (final signalId in fastSignalIds) {
+        controller.deliverOneShotResultForTesting(timedOut(signalId));
+      }
+      await refresh;
+      expect(controller.vehicleDataRefreshPending, isFalse);
+      expect(fakeNative.enqueued, hasLength(2));
     });
 
     test('a refresh completes with the last result of its batch, whatever '
@@ -1888,23 +2015,67 @@ void main() {
     });
 
     test('a refresh completes after the timeout when results are missing, '
-        'and its late results are no longer taken as its own', () async {
+        'and a late timeout of its read is still its own: discovery, which '
+        'would book the DID as slow, does not get it', () async {
+      final state = bmsState();
       await startRecording(
         scout: true,
+        state: state,
         timeout: const Duration(milliseconds: 40),
       );
       final passedOn = <ProbeResult>[];
       controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      final bms = state.ecus['vag29-7B']!;
 
       await controller.refreshVehicleData();
 
       expect(controller.vehicleDataRefreshPending, isFalse);
-      controller.deliverOneShotResultForTesting(netCharge());
+      controller.deliverOneShotResultForTesting(
+        timedOut(VehicleSignalIds.moduleVoltages),
+      );
+      await settle();
+      expect(passedOn, isEmpty);
+      expect(bms.slow, isEmpty);
+      expect(bms.discovered, contains('2711'));
+
+      // With no own read left, the same result is discovery's.
+      controller.deliverOneShotResultForTesting(
+        timedOut(VehicleSignalIds.moduleVoltages),
+      );
       await settle();
       expect(
         [for (final r in passedOn) r.signalId],
-        [VehicleSignalIds.netCharge],
+        [VehicleSignalIds.moduleVoltages],
       );
+      expect(bms.slow, contains('2711'));
+    });
+
+    test('a read is own only once the bridge accepted it: a result arriving '
+        'while a refused enqueue is in flight goes to discovery', () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      fakeNative
+        ..enqueueGate = Completer<void>()
+        ..enqueueResult = ObdOneShotEnqueueResultMessage.noActiveRecording;
+
+      final refresh = controller.refreshVehicleData();
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+      controller.deliverOneShotResultForTesting(
+        cancelled(VehicleSignalIds.moduleVoltages),
+      );
+      await settle();
+
+      expect(
+        [for (final r in passedOn) r.signalId],
+        [VehicleSignalIds.moduleVoltages],
+      );
+      expect(passedOn.single.status, isA<ProbeCancelled>());
+
+      fakeNative.enqueueGate!.complete();
+      await refresh;
+      expect(controller.vehicleDataRefreshPending, isFalse);
     });
 
     test('a refresh the bridge refuses completes at once', () async {
