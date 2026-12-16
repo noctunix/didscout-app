@@ -10,8 +10,8 @@ from didscout_logs.sessions import (
     load_sessions,
     session_created_ms,
 )
-from didscout_logs.uds import NoAnswer, NoAnswerReason, Positive
-from tests.synthetic import BASE_MS, SessionLog, iso, reply
+from didscout_logs.uds import Negative, NoAnswer, NoAnswerReason, Positive
+from tests.synthetic import BASE_MS, SessionLog, frames, iso, reply
 
 
 def test_load_session_parses_reads_and_skips_gap_lines(tmp_path: Path) -> None:
@@ -132,3 +132,159 @@ def test_session_created_ms_needs_a_unique_prefix(tmp_path: Path) -> None:
     assert session_created_ms(tmp_path, "aaaa0001") == BASE_MS + 10
     with pytest.raises(LogError, match="matches 2 sessions"):
         session_created_ms(tmp_path, "aaaa")
+
+
+GROUP = ["A001", "A002", "A003"]
+GROUP_REQUEST = bytes.fromhex("22A001A002A003")
+
+
+def _singles(log: SessionLog, sizes: dict[str, int], module: str = "bms") -> None:
+    for step, (did, size) in enumerate(sizes.items()):
+        log.positive(module, did, BASE_MS + step * 10, bytes(range(1, size + 1)))
+
+
+def test_grouped_read_becomes_one_read_per_did(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    _singles(log, {"A001": 2, "A002": 1, "A003": 2})
+    records = [
+        ("A001", bytes([0x11, 0x12])),
+        ("A002", bytes([0x21])),
+        ("A003", bytes([0x31, 0x32])),
+    ]
+    log.grouped_positive("bms", GROUP, BASE_MS + 1000, records)
+    session = load_session(log.write(tmp_path))
+    singles, grouped = session.reads[:3], session.reads[3:]
+    assert [read.group_request for read in singles] == [None] * 3
+    assert [(read.did, read.payload) for read in grouped] == [
+        ("A001", bytes([0x11, 0x12])),
+        ("A002", bytes([0x21])),
+        ("A003", bytes([0x31, 0x32])),
+    ]
+    assert {read.group_request for read in grouped} == {GROUP_REQUEST}
+    assert {(r.sequence, r.started_ms, r.received_ms, r.reply_text) for r in grouped} == {
+        (4, BASE_MS + 1000, BASE_MS + 1100, grouped[0].reply_text)
+    }
+    assert (session.grouped_split, session.grouped_unsplit) == (1, 0)
+
+
+def test_multi_frame_grouped_reply_is_split(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    _singles(log, {"A001": 4, "A002": 5, "A003": 4})
+    records = [
+        (did, bytes([0x40 + i] * size))
+        for i, (did, size) in enumerate(zip(GROUP, (4, 5, 4), strict=True))
+    ]
+    log.grouped_positive("bms", GROUP, BASE_MS + 1000, records)
+    grouped = load_session(log.write(tmp_path)).reads[3:]
+    assert [read.payload for read in grouped] == [data for _, data in records]
+
+
+def test_omitted_did_yields_no_read(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    _singles(log, {"A001": 2, "A002": 1, "A003": 2})
+    log.grouped_positive(
+        "bms",
+        GROUP,
+        BASE_MS + 1000,
+        [("A001", bytes([0x11, 0x12])), ("A003", bytes([0x31, 0x32]))],
+    )
+    grouped = load_session(log.write(tmp_path)).reads[3:]
+    assert [read.did for read in grouped] == ["A001", "A003"]
+
+
+def test_unknown_length_is_resolved_by_the_only_fitting_segmentation(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    _singles(log, {"A001": 2, "A002": 1})
+    records = [
+        ("A001", bytes([0x11, 0x12])),
+        ("A002", bytes([0x21])),
+        ("A003", bytes([0x31, 0x32, 0x33])),
+    ]
+    log.grouped_positive("bms", GROUP, BASE_MS + 1000, records)
+    session = load_session(log.write(tmp_path))
+    assert [(read.did, read.payload) for read in session.reads[2:]] == [
+        (did, data) for did, data in records
+    ]
+    assert session.grouped_split == 1
+
+
+def test_ambiguous_grouped_read_stays_one_read_and_is_counted(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    log.grouped_positive("bms", GROUP, BASE_MS, [("A001", bytes([0x11])), ("A002", bytes([0x21]))])
+    session = load_session(log.write(tmp_path))
+    (read,) = session.reads
+    assert read.did == "A001A002A003"
+    assert read.group_request is None
+    assert read.payload == bytes.fromhex("A00111A00221")
+    assert (session.grouped_split, session.grouped_unsplit) == (0, 1)
+
+
+def test_known_length_keeps_an_echo_inside_the_data(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    _singles(log, {"A001": 4, "A002": 1})
+    inner = bytes([0x11]) + bytes.fromhex("A002") + bytes([0x12])
+    log.grouped_positive(
+        "bms", ["A001", "A002"], BASE_MS + 1000, [("A001", inner), ("A002", bytes([0x21]))]
+    )
+    grouped = load_session(log.write(tmp_path)).reads[2:]
+    assert [(read.did, read.payload) for read in grouped] == [
+        ("A001", inner),
+        ("A002", bytes([0x21])),
+    ]
+
+
+def test_did_with_two_observed_lengths_is_not_known(tmp_path: Path) -> None:
+    inner = bytes([0x11]) + bytes.fromhex("A002") + bytes([0x12])
+    reply_records = [("A001", inner), ("A002", bytes([0x21]))]
+
+    consistent = SessionLog("aaaa0001")
+    _singles(consistent, {"A001": 4, "A002": 1})
+    consistent.grouped_positive("bms", ["A001", "A002"], BASE_MS + 1000, reply_records)
+    assert load_session(consistent.write(tmp_path)).grouped_split == 1
+
+    conflicting = SessionLog("bbbb0001")
+    _singles(conflicting, {"A001": 4, "A002": 1})
+    conflicting.positive("bms", "A001", BASE_MS + 500, bytes([0x61, 0x62]))
+    conflicting.grouped_positive("bms", ["A001", "A002"], BASE_MS + 1000, reply_records)
+    session = load_session(conflicting.write(tmp_path))
+    assert (session.grouped_split, session.grouped_unsplit) == (0, 1)
+
+
+def test_negative_response_to_a_grouped_request_is_untouched(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    _singles(log, {"A001": 2, "A002": 1, "A003": 2})
+    log.read(
+        "bms", "".join(GROUP), BASE_MS + 1000, reply(*frames("7E8", bytes([0x7F, 0x22, 0x31])))
+    )
+    session = load_session(log.write(tmp_path))
+    read = session.reads[-1]
+    assert (read.did, read.group_request, read.outcome) == ("A001A002A003", None, Negative(0x31))
+    assert (session.grouped_split, session.grouped_unsplit) == (0, 0)
+
+
+def test_lengths_are_learned_per_module(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    _singles(log, {"A001": 2, "A002": 1, "A003": 2}, module="other")
+    log.grouped_positive(
+        "bms", GROUP, BASE_MS + 1000, [("A001", bytes([0x11])), ("A002", bytes([0x21]))]
+    )
+    assert load_session(log.write(tmp_path)).grouped_unsplit == 1
+
+
+def test_load_sessions_learns_lengths_across_sessions(tmp_path: Path) -> None:
+    learning = SessionLog("aaaa0001")
+    _singles(learning, {"A001": 2, "A002": 1, "A003": 2})
+    learning.write(tmp_path)
+    grouped = SessionLog("bbbb0001", created_ms=BASE_MS + 10_000)
+    records = [
+        ("A001", bytes([0x11, 0x12])),
+        ("A002", bytes([0x21])),
+        ("A003", bytes([0x31, 0x32])),
+    ]
+    grouped.grouped_positive("bms", GROUP, BASE_MS + 11_000, records)
+    path = grouped.write(tmp_path)
+
+    assert load_session(path).grouped_unsplit == 1
+    first, second = load_sessions(tmp_path, [])
+    assert (first.grouped_split, second.grouped_split, second.grouped_unsplit) == (0, 1, 0)
+    assert [read.did for read in second.reads] == GROUP

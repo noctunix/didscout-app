@@ -9,6 +9,7 @@ from didscout_logs.uds import (
     Positive,
     decode_reply,
     describe_reply,
+    grouped_dids,
     nrc_name,
     outcome_label,
     positive_replies,
@@ -142,3 +143,20 @@ def test_positive_replies_ignores_negative_and_incomplete_messages() -> None:
     ]
     reply = reassemble("\r".join(lines))
     assert positive_replies(request, reply) == [("7E9", payload)]
+
+
+@pytest.mark.parametrize(
+    ("request_hex", "expected"),
+    [
+        ("22A001A002", ["A001", "A002"]),
+        ("22A001A002A003", ["A001", "A002", "A003"]),
+        ("22A001", []),
+        ("22A001A0", []),
+        ("19020F", []),
+        ("01A001A002", []),
+    ],
+)
+def test_grouped_dids_lists_only_whole_dids_of_a_grouped_read(
+    request_hex: str, expected: list[str]
+) -> None:
+    assert [did.hex().upper() for did in grouped_dids(bytes.fromhex(request_hex))] == expected

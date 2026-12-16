@@ -402,6 +402,10 @@ def _outcome_label(read: Read) -> str:
 
 def _latest_headers(read: Read) -> tuple[HeaderReply, ...]:
     reply = reassemble(read.reply_text)
+    payload = read.payload
+    if read.group_request is not None and payload is not None:
+        answered = positive_replies(read.group_request, reply)
+        return tuple(HeaderReply(header, payload) for header, _ in answered)
     return tuple(
         HeaderReply(header, payload) for header, payload in positive_replies(read.request, reply)
     )

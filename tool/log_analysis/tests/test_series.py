@@ -53,3 +53,23 @@ def test_did_series_in_time_order_with_changes_only(tmp_path: Path) -> None:
         SeriesPoint("aaaa0001", BASE_MS + 1100, bytes([1])),
         SeriesPoint("aaaa0001", BASE_MS + 3100, bytes([2])),
     ]
+
+
+def test_did_series_includes_samples_split_from_grouped_reads(tmp_path: Path) -> None:
+    log = SessionLog("aaaa0001")
+    log.positive("bms", "A001", BASE_MS, bytes([1, 2]))
+    log.positive("bms", "A002", BASE_MS + 10, bytes([3]))
+    log.grouped_positive(
+        "bms", ["A001", "A002"], BASE_MS + 1000, [("A001", bytes([4, 5])), ("A002", bytes([6]))]
+    )
+    session = load_session(log.write(tmp_path))
+    assert [
+        (point.at_ms - BASE_MS, point.payload)
+        for point in did_series([session], "bms", "A001", changes_only=False)
+    ] == [(100, bytes([1, 2])), (1100, bytes([4, 5]))]
+    assert [
+        point.payload for point in did_series([session], "bms", "A002", changes_only=False)
+    ] == [
+        bytes([3]),
+        bytes([6]),
+    ]

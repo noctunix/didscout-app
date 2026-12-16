@@ -1,14 +1,16 @@
 """Loading recording sessions from a logs directory."""
 
 import json
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Final
 
 from pydantic import TypeAdapter
 
+from didscout_logs.grouped import split_payload
 from didscout_logs.isotp import reassemble
 from didscout_logs.records import (
     MARKER_TYPES,
@@ -19,7 +21,14 @@ from didscout_logs.records import (
     ReadingMarker,
     ReadRecord,
 )
-from didscout_logs.uds import Outcome, Positive, decode_reply
+from didscout_logs.uds import (
+    DID_LENGTH,
+    READ_DATA_BY_IDENTIFIER,
+    Outcome,
+    Positive,
+    decode_reply,
+    grouped_dids,
+)
 
 BUFFER_SUFFIX: Final = ".jsonl"
 MARKERS_SUFFIX: Final = ".markers.jsonl"
@@ -50,6 +59,11 @@ class Read:
             read.
         reply_text: The adapter's reply as ASCII text.
         outcome: What the reply answered.
+        group_request: The grouped request this read was split from,
+            whose reply answered several DIDs; None for a read that is
+            its own exchange. Then `request` and `outcome` cover this
+            DID alone, and `reply_text` and the timestamps are the
+            whole exchange's.
     """
 
     session_id: str
@@ -63,6 +77,7 @@ class Read:
     one_shot: bool
     reply_text: str
     outcome: Outcome
+    group_request: bytes | None = None
 
     @property
     def did(self) -> str:
@@ -134,6 +149,10 @@ class Session:
         experiment_steps: Every experiment marker, in file order.
         request_headers: Module id to request header, from the plan
             and modules markers.
+        grouped_split: The grouped positive exchanges whose reads were
+            split per DID.
+        grouped_unsplit: The grouped positive exchanges left as one
+            read because no single segmentation fit the reply.
     """
 
     id: str
@@ -142,6 +161,8 @@ class Session:
     readings: tuple[Reading, ...]
     experiment_steps: tuple[ExperimentStep, ...]
     request_headers: dict[str, str]
+    grouped_split: int = 0
+    grouped_unsplit: int = 0
 
 
 def timestamp_ms(moment: datetime) -> float:
@@ -191,6 +212,9 @@ def find_buffers(logs_dir: Path, prefixes: Sequence[str]) -> list[Path]:
 def load_sessions(logs_dir: Path, prefixes: Sequence[str]) -> list[Session]:
     """Load the sessions selected by id prefix, oldest first.
 
+    Grouped reads are split per DID with the lengths learned from the
+    single-DID reads of all selected sessions (see `split_grouped`).
+
     Args:
         logs_dir: The directory holding buffer and marker files.
         prefixes: Session id prefixes; empty selects every session.
@@ -201,7 +225,7 @@ def load_sessions(logs_dir: Path, prefixes: Sequence[str]) -> list[Session]:
     Raises:
         LogError: If the selection or a file is unusable.
     """
-    sessions = [load_session(path) for path in find_buffers(logs_dir, prefixes)]
+    sessions = split_grouped([_read_session(path) for path in find_buffers(logs_dir, prefixes)])
     return sorted(sessions, key=lambda session: session.created_ms)
 
 
@@ -229,6 +253,9 @@ def session_created_ms(logs_dir: Path, prefix: str) -> int:
 def load_session(buffer: Path) -> Session:
     """Load one buffer file and its marker sidecar, if present.
 
+    Grouped reads are split per DID with the lengths learned from the
+    session's own single-DID reads (see `split_grouped`).
+
     Args:
         buffer: The buffer file.
 
@@ -238,6 +265,82 @@ def load_session(buffer: Path) -> Session:
     Raises:
         LogError: If a line of either file does not parse.
     """
+    return split_grouped([_read_session(buffer)])[0]
+
+
+def split_grouped(sessions: Sequence[Session]) -> list[Session]:
+    """Split the grouped positive reads of sessions into per-DID reads.
+
+    The data length of a DID is learned per module from the positive
+    single-DID ReadDataByIdentifier reads of all the given sessions; a
+    DID seen with two different lengths is not known. A grouped
+    exchange whose reply splits unambiguously (see `split_payload`)
+    is replaced, at its place in the file order, by one read per
+    answered DID that keeps the exchange's timing and reply. A
+    positive grouped exchange that does not split stays as it is and
+    is counted as unsplit. Negative replies, failed reads and other
+    requests are left alone and not counted.
+
+    Args:
+        sessions: The sessions to process.
+
+    Returns:
+        The sessions in the same order, reads split and counts set.
+    """
+    lengths = _learn_lengths(read for session in sessions for read in session.reads)
+    return [_split_session(session, lengths) for session in sessions]
+
+
+type _Lengths = dict[str, dict[bytes, int]]
+
+
+def _learn_lengths(reads: Iterable[Read]) -> _Lengths:
+    observed: defaultdict[tuple[str, bytes], set[int]] = defaultdict(set)
+    for read in reads:
+        if (
+            read.request[0] == READ_DATA_BY_IDENTIFIER
+            and len(read.request) == 1 + DID_LENGTH
+            and read.payload
+        ):
+            observed[(read.module, read.request[1:])].add(len(read.payload))
+    lengths: _Lengths = defaultdict(dict)
+    for (module, did), sizes in observed.items():
+        if len(sizes) == 1:
+            lengths[module][did] = next(iter(sizes))
+    return lengths
+
+
+def _split_session(session: Session, lengths: _Lengths) -> Session:
+    reads: list[Read] = []
+    split = unsplit = 0
+    for read in session.reads:
+        dids = grouped_dids(read.request)
+        if not dids or read.transport != TRANSPORT_OK or read.payload is None:
+            reads.append(read)
+            continue
+        records = (
+            split_payload(dids, read.payload, lengths.get(read.module, {}))
+            if len(set(dids)) == len(dids)
+            else None
+        )
+        if records is None:
+            reads.append(read)
+            unsplit += 1
+        else:
+            reads.extend(
+                replace(
+                    read,
+                    request=bytes([READ_DATA_BY_IDENTIFIER]) + record.did,
+                    outcome=Positive(record.data),
+                    group_request=read.request,
+                )
+                for record in records
+            )
+            split += 1
+    return replace(session, reads=tuple(reads), grouped_split=split, grouped_unsplit=unsplit)
+
+
+def _read_session(buffer: Path) -> Session:
     with buffer.open(encoding="utf-8") as lines:
         header = _parse_header(buffer, next(lines, ""))
         reads: list[Read] = []

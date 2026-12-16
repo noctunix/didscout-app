@@ -38,6 +38,12 @@ def positive_reply(header: str, did: str, payload: bytes) -> str:
     return reply(*frames(header, bytes([0x62]) + bytes.fromhex(did) + payload))
 
 
+def grouped_reply(header: str, records: list[tuple[str, bytes]]) -> str:
+    """Build a positive reply to a grouped read."""
+    body = b"".join(bytes.fromhex(did) + data for did, data in records)
+    return reply(*frames(header, bytes([0x62]) + body))
+
+
 def mode1_reply(entries: list[tuple[str, bytes]], pid: str) -> str:
     """Build a functional mode 01 reply from one or more ECUs."""
     lines = [
@@ -148,6 +154,17 @@ class SessionLog:
         self, module: str, did: str, at_ms: float, payload: bytes, header: str = "7E8"
     ) -> None:
         self.read(module, did, at_ms, positive_reply(header, did, payload))
+
+    def grouped_positive(
+        self,
+        module: str,
+        dids: list[str],
+        at_ms: float,
+        records: list[tuple[str, bytes]],
+        header: str = "7E8",
+    ) -> None:
+        """Record one `22` request for several DIDs."""
+        self.read(module, "".join(dids), at_ms, grouped_reply(header, records))
 
     def gap(self) -> None:
         self.lines.append({"gap": 1, "afterSequence": self.sequence, "reason": "synthetic"})

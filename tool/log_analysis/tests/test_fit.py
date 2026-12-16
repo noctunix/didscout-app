@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from didscout_logs.fit import Alias, Feature, fit_candidates, fit_line, select_readings
-from didscout_logs.sessions import Session, load_session
+from didscout_logs.sessions import Session, load_session, load_sessions
 from tests.synthetic import BASE_MS, SessionLog
 
 
@@ -129,3 +129,32 @@ def test_alias_applies_only_to_sessions_before_the_cutoff(tmp_path: Path) -> Non
     assert [r.value for r in select_readings(sessions, "charge_power", [alias])] == [40]
     everywhere = Alias("charge_power", "charge_power_max", None)
     assert [r.value for r in select_readings(sessions, "charge_power", [everywhere])] == []
+
+
+def test_fit_candidates_use_samples_split_from_grouped_reads(tmp_path: Path) -> None:
+    learning = SessionLog("aaaa0001")
+    learning.positive("bms", "1E10", BASE_MS - 10_000, bytes([0x55, 0, 0]))
+    learning.positive("bms", "1E11", BASE_MS - 9_000, bytes([0, 9]))
+    learning.write(tmp_path)
+    grouped = SessionLog("bbbb0001", created_ms=BASE_MS)
+    for step in range(30):
+        value = 20 + step
+        grouped.grouped_positive(
+            "bms",
+            ["1E10", "1E11"],
+            BASE_MS + step * 10_000,
+            [
+                ("1E10", bytes([0x55, *(value * 10 + 500).to_bytes(2)])),
+                ("1E11", bytes([step % 3, 9])),
+            ],
+        )
+    for step in range(0, 28, 2):
+        grouped.reading("battery_temp", 20 + step + 0.5, BASE_MS + step * 10_000 + 5_100)
+    grouped.write(tmp_path)
+    assert load_sessions(tmp_path, ["bbbb"])[0].grouped_unsplit == 30
+    sessions = load_sessions(tmp_path, [])
+    readings = select_readings(sessions, "battery_temp", [])
+    best = fit_candidates(sessions, readings, max_gap_ms=30_000, min_n=5, modules=frozenset())[0]
+    assert (best.module, best.did, best.feature, best.offset) == ("bms", "1E10", Feature.U16, 1)
+    assert best.n == 14
+    assert best.line.slope == pytest.approx(0.1)

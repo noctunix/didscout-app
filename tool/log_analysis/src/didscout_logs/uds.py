@@ -9,9 +9,9 @@ from didscout_logs.isotp import AdapterReply, IsoTpMessage
 NEGATIVE_RESPONSE: Final = 0x7F
 RESPONSE_PENDING: Final = 0x78
 _POSITIVE_OFFSET: Final = 0x40
-_READ_DATA_BY_IDENTIFIER: Final = 0x22
+READ_DATA_BY_IDENTIFIER: Final = 0x22
 _READ_DTC_INFORMATION: Final = 0x19
-_DID_LENGTH: Final = 2
+DID_LENGTH: Final = 2
 _SHOWN_BYTES: Final = 12
 
 # ISO 14229-1, Annex A.1.
@@ -148,15 +148,31 @@ def decode_reply(request: bytes, reply: AdapterReply) -> Outcome:
 def _positive_payload(request: bytes, data: bytes) -> bytes | None:
     service = bytes([request[0] + _POSITIVE_OFFSET])
     dids = request[1:]
-    if request[0] == _READ_DATA_BY_IDENTIFIER and len(dids) > _DID_LENGTH:
-        requested = {dids[i : i + _DID_LENGTH] for i in range(0, len(dids), _DID_LENGTH)}
-        if data.startswith(service) and data[1 : 1 + _DID_LENGTH] in requested:
+    if request[0] == READ_DATA_BY_IDENTIFIER and len(dids) > DID_LENGTH:
+        requested = {dids[i : i + DID_LENGTH] for i in range(0, len(dids), DID_LENGTH)}
+        if data.startswith(service) and data[1 : 1 + DID_LENGTH] in requested:
             return data[1:]
         return None
     # A fault memory reply echoes the sub-function, but its mask byte is
     # the ECU's availability mask, not the requested one.
     prefix = service + (dids[:1] if request[0] == _READ_DTC_INFORMATION else dids)
     return data[len(prefix) :] if data.startswith(prefix) else None
+
+
+def grouped_dids(request: bytes) -> list[bytes]:
+    """List the DIDs of a grouped ReadDataByIdentifier request.
+
+    Args:
+        request: The request bytes, service id first.
+
+    Returns:
+        The two-byte DIDs in request order; empty unless the request is
+        a ReadDataByIdentifier for at least two whole DIDs.
+    """
+    dids = request[1:]
+    if request[0] != READ_DATA_BY_IDENTIFIER or len(dids) <= DID_LENGTH or len(dids) % DID_LENGTH:
+        return []
+    return [dids[i : i + DID_LENGTH] for i in range(0, len(dids), DID_LENGTH)]
 
 
 def positive_replies(request: bytes, reply: AdapterReply) -> list[tuple[str, bytes]]:

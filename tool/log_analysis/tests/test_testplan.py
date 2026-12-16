@@ -159,3 +159,24 @@ def test_outcome_counts_and_latest_positive_across_sessions(tmp_path: Path) -> N
         "timeout": 1,
     }
     assert summary.latest == (HeaderReply("18DAF104", bytes([0x22])),)
+
+
+def test_latest_positive_of_a_split_read_is_that_dids_data(tmp_path: Path) -> None:
+    module = "testplanUds04"
+    log = SessionLog("aaaa0001")
+    log.positive(module, "F45B", BASE_MS, bytes([0x11]), header="18DAF104")
+    log.positive(module, "F45C", BASE_MS + 10, bytes([0x12, 0x13]), header="18DAF104")
+    log.grouped_positive(
+        module,
+        ["F45B", "F45C"],
+        BASE_MS + 1000,
+        [("F45B", bytes([0x21])), ("F45C", bytes([0x22, 0x23]))],
+        header="18DAF104",
+    )
+    summary = next(
+        s
+        for s in summarize_testplan([load_session(log.write(tmp_path))])
+        if s.probe.module == module and s.probe.request == "F45B"
+    )
+    assert {outcome.label: outcome.count for outcome in summary.outcomes} == {"positive": 2}
+    assert summary.latest == (HeaderReply("18DAF104", bytes([0x21])),)
