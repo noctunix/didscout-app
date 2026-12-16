@@ -146,6 +146,9 @@ class _RecordingPageState extends State<RecordingPage> {
           ),
           recording: () => _controller.phase == RecordingPhase.recording,
           connection: () => _controller.connectionStatus,
+          onRefresh: _controller.refreshVehicleData,
+          refreshing: () => _controller.vehicleDataRefreshPending,
+          onVisibilityChanged: _controller.setVehicleDataVisible,
         ),
       ),
     );
