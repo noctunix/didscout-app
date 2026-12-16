@@ -320,6 +320,162 @@ void main() {
     });
   });
 
+  group('estimateChargePowerMaxKwFromEnergy', () {
+    test('evaluates the fit and rounds to whole kW', () {
+      // E = 40 kWh, T = 25 degC:
+      // 71.087 - 52.6212 + 187.85825 - 89.3345 + 11.766272 + 6.01735
+      // = 134.773172.
+      expect(estimateChargePowerMaxKwFromEnergy(40000, 25), 135);
+      // E = 82 kWh, T = 2 degC: 13.077.
+      expect(estimateChargePowerMaxKwFromEnergy(82000, 2), 13);
+    });
+
+    test('is clamped to 270 kW', () {
+      // E = 5 kWh, T = 45 degC: 402.23.
+      expect(estimateChargePowerMaxKwFromEnergy(5000, 45), 270);
+    });
+
+    test('is fitted for 5-82 kWh and 2-45 degC only', () {
+      expect(estimateChargePowerMaxKwFromEnergy(5000, 25), isNotNull);
+      expect(estimateChargePowerMaxKwFromEnergy(4999, 25), isNull);
+      expect(estimateChargePowerMaxKwFromEnergy(82000, 25), isNotNull);
+      expect(estimateChargePowerMaxKwFromEnergy(82001, 25), isNull);
+      expect(estimateChargePowerMaxKwFromEnergy(40000, 2), isNotNull);
+      expect(estimateChargePowerMaxKwFromEnergy(40000, 1.99), isNull);
+      expect(estimateChargePowerMaxKwFromEnergy(40000, 45), isNotNull);
+      expect(estimateChargePowerMaxKwFromEnergy(40000, 45.01), isNull);
+    });
+  });
+
+  group('estimateChargePowerMax', () {
+    final valid06c7 = Uint8List.fromList([0x01, 0x2C]); // 52 kW
+    final invalid06c7 = Uint8List.fromList([0x01, 0xE1]);
+
+    test('2206C7 stays the source while it is valid', () {
+      expect(
+        estimateChargePowerMax(
+          bms06c7Payload: valid06c7,
+          storedEnergyWh: 40000,
+          batteryTempC: 25,
+        ),
+        (kw: 52, source: ChargePowerMaxSource.bms06c7),
+      );
+    });
+
+    test(
+      'an invalid 2206C7 falls back to the energy and temperature model',
+      () {
+        expect(
+          estimateChargePowerMax(
+            bms06c7Payload: invalid06c7,
+            storedEnergyWh: 40000,
+            batteryTempC: 25,
+          ),
+          (kw: 135, source: ChargePowerMaxSource.energyTempModel),
+        );
+        expect(
+          estimateChargePowerMax(storedEnergyWh: 40000, batteryTempC: 25),
+          (kw: 135, source: ChargePowerMaxSource.energyTempModel),
+        );
+      },
+    );
+
+    test('is null without a valid 2206C7 and a usable energy and temp.', () {
+      expect(estimateChargePowerMax(bms06c7Payload: invalid06c7), isNull);
+      expect(estimateChargePowerMax(storedEnergyWh: 40000), isNull);
+      expect(estimateChargePowerMax(batteryTempC: 25), isNull);
+      expect(
+        estimateChargePowerMax(storedEnergyWh: 40000, batteryTempC: 50),
+        isNull,
+      );
+    });
+
+    test('the marker spellings are 06C7 and fit', () {
+      expect(
+        [for (final s in ChargePowerMaxSource.values) s.wireName],
+        ['06C7', 'fit'],
+      );
+    });
+  });
+
+  group('battery management detail DIDs', () {
+    Uint8List u32(int raw) => Uint8List.fromList([
+      raw >> 24 & 0xFF,
+      raw >> 16 & 0xFF,
+      raw >> 8 & 0xFF,
+      raw & 0xFF,
+    ]);
+    Uint8List u16s(List<int> values) => Uint8List.fromList([
+      for (final v in values) ...[v >> 8, v & 0xFF],
+    ]);
+
+    test('0588 is uint32 minus 0x80000000, positive into the battery', () {
+      expect(decodeBmsNetChargeAs(u32(0x80000000 + 7200)), 7200);
+      expect(decodeBmsNetChargeAs(u32(0x80000000 - 360)), -360);
+      expect(decodeBmsNetChargeAs(u32(0x80000000)), 0);
+      expect(decodeBmsNetChargeAs(Uint8List(3)), isNull);
+    });
+
+    test('0586 and 0587 are uint32 ampere-seconds', () {
+      expect(decodeBmsChargeCounterAs(u32(123456)), 123456);
+      expect(decodeBmsChargeCounterAs(u32(0xFFFFFFFF)), 0xFFFFFFFF);
+      expect(decodeBmsChargeCounterAs(Uint8List(3)), isNull);
+    });
+
+    test('271A and 271B are uint16 times 4 Wh', () {
+      // 10060 * 4 = 40240 Wh.
+      expect(decodeBmsEnergyWh(u16s([10060])), 40240);
+      expect(decodeBmsEnergyWh(Uint8List.fromList([0x27])), isNull);
+    });
+
+    test('271D is uint16 times 0.05 percent', () {
+      // 1168 * 0.05 = 58.4.
+      expect(decodeBmsInternalSocPercent(u16s([1168])), closeTo(58.4, 1e-9));
+      expect(decodeBmsInternalSocPercent(Uint8List(1)), isNull);
+    });
+
+    test('2710 carries half-pack A, half-pack B and the total, 0.1 V', () {
+      final voltages = decodeBmsPackVoltages(u16s([1962, 1960, 3922, 0]));
+      expect(voltages?.halfPackAV, closeTo(196.2, 1e-9));
+      expect(voltages?.halfPackBV, closeTo(196.0, 1e-9));
+      expect(voltages?.totalV, closeTo(392.2, 1e-9));
+      expect(decodeBmsPackVoltages(Uint8List(5)), isNull);
+    });
+
+    test('2711 carries 12 module voltages, 0.002 V each', () {
+      final raw = [for (var i = 0; i < 12; i++) 27700 + i * 5];
+      final voltages = decodeBmsModuleVoltages(u16s(raw));
+      expect(voltages, hasLength(12));
+      expect(voltages?.first, closeTo(55.4, 1e-9));
+      expect(voltages?.last, closeTo(55.51, 1e-9));
+      expect(decodeBmsModuleVoltages(Uint8List(23)), isNull);
+    });
+
+    test('2705 and 2713 are two bytes minus 40 degC', () {
+      expect(decodeBmsTempPairC(Uint8List.fromList([61, 58])), (
+        firstC: 21,
+        secondC: 18,
+      ));
+      expect(decodeBmsTempPairC(Uint8List.fromList([61])), isNull);
+    });
+
+    test('1E0E and 1E0F are byte 0 minus 100 degC', () {
+      expect(decodeBmsModuleTempC(Uint8List.fromList([122])), 22);
+      expect(decodeBmsModuleTempC(Uint8List.fromList([95])), -5);
+      expect(decodeBmsModuleTempC(Uint8List(0)), isNull);
+    });
+
+    test('1E33 and 1E34 are uint16 plus 1000 mV', () {
+      expect(decodeBmsCellVoltageMv(u16s([2712])), 3712);
+      expect(decodeBmsCellVoltageMv(Uint8List(1)), isNull);
+    });
+
+    test('1E2C and 1E2D are byte 0 in percent', () {
+      expect(decodeBmsCellSocPercent(Uint8List.fromList([57])), 57);
+      expect(decodeBmsCellSocPercent(Uint8List(0)), isNull);
+    });
+  });
+
   group('battery management state of charge', () {
     Uint8List word(int raw, {int at = 0, int length = 2}) {
       final bytes = Uint8List(length);

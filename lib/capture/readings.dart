@@ -163,6 +163,21 @@ enum SocSource {
   final String wireName;
 }
 
+/// Which estimate produced a live predicted maximum charging power.
+enum ChargePowerMaxSource {
+  /// [estimateChargePowerMaxKw], the fit on battery management DID `06C7`.
+  bms06c7('06C7'),
+
+  /// [estimateChargePowerMaxKwFromEnergy], the fit on stored energy and
+  /// battery temperature.
+  energyTempModel('fit');
+
+  const ChargePowerMaxSource(this.wireName);
+
+  /// The value written to a reading marker's `live_source`.
+  final String wireName;
+}
+
 /// The vehicle's own live values, decoded from the bridge's live-state
 /// query. A field is null when its signal hasn't answered yet, or when no
 /// live source is available at all (e.g. no live-state API, or not
@@ -180,6 +195,7 @@ class LiveVehicleInfo {
     this.socBms0319Percent,
     this.socBms0340Percent,
     this.chargePowerMaxEstimateKw,
+    this.chargePowerMaxSource,
     this.battery12v,
     this.tyreValues = const {},
   });
@@ -200,9 +216,13 @@ class LiveVehicleInfo {
   final int? socBms0319Percent;
   final int? socBms0340Percent;
 
-  /// [estimateChargePowerMaxKw] of the latest fresh `2206C7` sample; null
-  /// without one, or while the estimate is not valid.
+  /// The predicted maximum charging power from [estimateChargePowerMax]
+  /// over the fresh samples; null while neither estimate is valid.
   final int? chargePowerMaxEstimateKw;
+
+  /// Which estimate produced [chargePowerMaxEstimateKw]; null exactly when
+  /// that is.
+  final ChargePowerMaxSource? chargePowerMaxSource;
 
   /// The 12 V battery state last read during this recording, with the
   /// time it was received; held however old, so a tile can show its age.
@@ -368,6 +388,146 @@ int? estimateChargePowerMaxKw(Uint8List payload) {
   final raw = (payload[0] << 8) | payload[1];
   if (raw > 480) return null;
   return max((raw * 0.2115 - 11.9).round(), 0);
+}
+
+/// Estimates the predicted maximum charging power the vehicle displays
+/// from the stored energy and the battery temperature, in whole kW,
+/// clamped to 0-270. Not a decoded DID: a fit of the owner's readings on
+/// this one vehicle (189 readings, 4-261 kW, 40 sessions;
+/// leave-one-session-out p90 error 11 kW, max 31 kW). Only fitted for
+/// [storedEnergyWh] of 5-82 kWh and [batteryTempC] (°C) of 2-45; null
+/// outside that range.
+int? estimateChargePowerMaxKwFromEnergy(
+  int storedEnergyWh,
+  double batteryTempC,
+) {
+  final e = storedEnergyWh / 1000;
+  final t = batteryTempC;
+  if (e < 5 || e > 82 || t < 2 || t > 45) return null;
+  final kw =
+      71.087 -
+      1.31553 * e +
+      7.51433 * t -
+      0.0893345 * e * t +
+      0.00735392 * e * e +
+      0.00962776 * t * t;
+  return kw.round().clamp(0, 270);
+}
+
+/// The predicted maximum charging power from whichever estimate is valid:
+/// [estimateChargePowerMaxKw] of the `2206C7` payload [bms06c7Payload]
+/// while that is, else [estimateChargePowerMaxKwFromEnergy] when both
+/// [storedEnergyWh] and [batteryTempC] are known. Null when neither is.
+({int kw, ChargePowerMaxSource source})? estimateChargePowerMax({
+  Uint8List? bms06c7Payload,
+  int? storedEnergyWh,
+  double? batteryTempC,
+}) {
+  if (bms06c7Payload != null) {
+    if (estimateChargePowerMaxKw(bms06c7Payload) case final kw?) {
+      return (kw: kw, source: ChargePowerMaxSource.bms06c7);
+    }
+  }
+  if (storedEnergyWh != null && batteryTempC != null) {
+    if (estimateChargePowerMaxKwFromEnergy(storedEnergyWh, batteryTempC)
+        case final kw?) {
+      return (kw: kw, source: ChargePowerMaxSource.energyTempModel);
+    }
+  }
+  return null;
+}
+
+/// Decodes a `220588` (battery management `17FC007B`) positive payload:
+/// the net charge of the current cycle in ampere-seconds, uint32
+/// big-endian minus 0x80000000; positive means into the battery. The
+/// counter restarts near 0 with a new cycle.
+int? decodeBmsNetChargeAs(Uint8List payload) {
+  if (payload.length < 4) return null;
+  return ByteData.sublistView(payload).getUint32(0) - 0x80000000;
+}
+
+/// Decodes a `220586` or `220587` (battery management `17FC007B`)
+/// positive payload: a charge counter of the current cycle in
+/// ampere-seconds, uint32 big-endian. `0586` is the charge taken out of the
+/// battery, `0587` the charge put in (charging and recuperation together).
+int? decodeBmsChargeCounterAs(Uint8List payload) {
+  if (payload.length < 4) return null;
+  return ByteData.sublistView(payload).getUint32(0);
+}
+
+/// Decodes a `22271A` or `22271B` (battery management `17FC007B`)
+/// positive payload: uint16 big-endian at byte 0, times 4, in Wh. `271A` is
+/// the energy content, `271B` the usable capacity at the current
+/// temperature.
+int? decodeBmsEnergyWh(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return ByteData.sublistView(payload).getUint16(0) * 4;
+}
+
+/// Decodes a `22271D` (battery management `17FC007B`) positive payload:
+/// the battery management's internal state of charge as uint16
+/// big-endian at byte 0, times 0.05, in percent.
+double? decodeBmsInternalSocPercent(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return ByteData.sublistView(payload).getUint16(0) / 20;
+}
+
+/// Decodes a `222710` (battery management `17FC007B`) positive payload:
+/// uint16 big-endian at bytes 0, 2 and 4, each times 0.1, in V -- the two
+/// half-packs and the total pack voltage. Null for a payload shorter than
+/// six bytes.
+({double halfPackAV, double halfPackBV, double totalV})? decodeBmsPackVoltages(
+  Uint8List payload,
+) {
+  if (payload.length < 6) return null;
+  final data = ByteData.sublistView(payload);
+  return (
+    halfPackAV: data.getUint16(0) / 10,
+    halfPackBV: data.getUint16(2) / 10,
+    totalV: data.getUint16(4) / 10,
+  );
+}
+
+/// Decodes a `222711` (battery management `17FC007B`) positive payload:
+/// the 12 module voltages (15 cells each) as uint16 big-endian, each times
+/// 0.002, in V. Null for a payload shorter than 24 bytes.
+List<double>? decodeBmsModuleVoltages(Uint8List payload) {
+  if (payload.length < 24) return null;
+  final data = ByteData.sublistView(payload);
+  return [for (var i = 0; i < 12; i++) data.getUint16(i * 2) / 500];
+}
+
+/// Decodes a `222705` or `222713` (battery management `17FC007B`)
+/// positive payload: two temperatures, byte 0 and byte 1 each minus 40,
+/// in °C. `2705` is a candidate for the coolant temperature and leads the
+/// battery temperature, `2713` lags it; neither is confirmed.
+({int firstC, int secondC})? decodeBmsTempPairC(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return (firstC: payload[0] - 40, secondC: payload[1] - 40);
+}
+
+/// Decodes a `221E0E` or `221E0F` (battery management `17FC007B`)
+/// positive payload: byte 0 minus 100, in °C. `1E0E` is the maximum module
+/// temperature, `1E0F` the minimum.
+int? decodeBmsModuleTempC(Uint8List payload) {
+  if (payload.isEmpty) return null;
+  return payload[0] - 100;
+}
+
+/// Decodes a `221E33` or `221E34` (battery management `17FC007B`)
+/// positive payload: uint16 big-endian at byte 0 plus 1000, in mV. `1E33`
+/// is the maximum cell voltage, `1E34` the minimum.
+int? decodeBmsCellVoltageMv(Uint8List payload) {
+  if (payload.length < 2) return null;
+  return ByteData.sublistView(payload).getUint16(0) + 1000;
+}
+
+/// Decodes a `221E2C` or `221E2D` (battery management `17FC007B`)
+/// positive payload: byte 0, in percent. `1E2C` is the maximum cell state
+/// of charge, `1E2D` the minimum.
+int? decodeBmsCellSocPercent(Uint8List payload) {
+  if (payload.isEmpty) return null;
+  return payload[0];
 }
 
 /// Which way current flows through the 12 V battery.
