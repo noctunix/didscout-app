@@ -298,7 +298,7 @@ def _run_fit(args: argparse.Namespace) -> list[str]:
     summary = (
         f"{args.quantity}: {len(readings)} readings in "
         f"{len({reading.session_id for reading in readings})} sessions, "
-        f"{len(candidates)} candidates"
+        f"{len(candidates)} candidates{_grouped_note(sessions)}"
     )
     rows = [
         [
@@ -316,6 +316,14 @@ def _run_fit(args: argparse.Namespace) -> list[str]:
     ]
     header = ["module", "DID", "feature", "n", "r", "a", "b", "p90", "max"]
     return [summary, "", *render_table(header, rows, right={3, 4, 5, 6, 7, 8})]
+
+
+def _grouped_note(sessions: Sequence[Session]) -> str:
+    split = sum(session.grouped_split for session in sessions)
+    unsplit = sum(session.grouped_unsplit for session in sessions)
+    if not split and not unsplit:
+        return ""
+    return f"; grouped reads: {split} split, {unsplit} unsplit"
 
 
 def _run_dtc(args: argparse.Namespace) -> list[str]:

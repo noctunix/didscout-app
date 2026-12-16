@@ -53,6 +53,14 @@ uv run didscout-logs gps --min-steps 20 --top 10
 
 ### How the commands decide
 
+- **grouped reads**: a `22` request for several DIDs is split into one
+  sample per DID where its reply allows exactly one segmentation. A DID's
+  data length is learned per module from its positive single-DID reads in
+  all loaded sessions (`--sessions` narrows that too; a DID seen with two
+  lengths is unknown). A DID of unknown length splits only as the last one
+  answered, since otherwise it could also have swallowed the following
+  echoes. Other grouped replies stay one read under the combined DID and
+  `fit` reports how many were split and left unsplit.
 - **fit**: each reading is paired with the two positive samples of a DID
   that bracket it in time within its session (reply time), and every
   feature is interpolated linearly between them. Pairs farther apart than

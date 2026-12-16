@@ -195,3 +195,22 @@ def test_default_logs_dir_is_found_above_the_working_directory(
     nested.mkdir(parents=True)
     monkeypatch.chdir(nested)
     assert run(capsys, "experiments")[0].startswith("bbbb0001  fan")
+
+
+def test_fit_summary_counts_split_and_unsplit_grouped_reads(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    log = SessionLog("aaaa0001")
+    log.positive("bms", "A001", BASE_MS, bytes([1, 2]))
+    log.positive("bms", "A002", BASE_MS + 10, bytes([3]))
+    log.grouped_positive(
+        "bms", ["A001", "A002"], BASE_MS + S, [("A001", bytes([4, 5])), ("A002", bytes([6]))]
+    )
+    log.grouped_positive(
+        "bms", ["A003", "A004"], BASE_MS + 2 * S, [("A003", bytes([7])), ("A004", bytes([8]))]
+    )
+    log.write(tmp_path)
+    out = run(capsys, "fit", "soc", "--logs", str(tmp_path))
+    assert (
+        out[0] == "soc: 0 readings in 0 sessions, 0 candidates; grouped reads: 1 split, 1 unsplit"
+    )
