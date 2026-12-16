@@ -321,11 +321,11 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "v0.6.0"
-      resolved-ref: f9f70b3e39f40eb2039fb0afbd51314777a3491d
+      ref: "v0.9.0"
+      resolved-ref: "313d4940daf4b222e6e63afb45c2c7bae82cae6f"
       url: "https://github.com/noctunix/obdbridge.git"
     source: git
-    version: "0.6.0"
+    version: "0.9.0"
   objective_c:
     dependency: transitive
     description:
