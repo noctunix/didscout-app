@@ -107,29 +107,29 @@ void main() {
       responseHeader: '18DAF106',
       protocol: 7,
     )..discovered.add('F4A6');
-    state.ecus['battery'] =
-        EcuInfo(
-            requestHeader: '17FC007B',
-            responseHeader: '17FE007B',
-            protocol: 7,
-          )
-          ..discovered.addAll([
-            '0586',
-            '0587',
-            '0588',
-            '2705',
-            '2710',
-            '2711',
-            '2713',
-            '271A',
-            '271B',
-            '271D',
-          ]);
+    state.ecus['battery'] = EcuInfo(
+      requestHeader: '17FC007B',
+      responseHeader: '17FE007B',
+      protocol: 7,
+    )..discovered.addAll(['0588', '1E10']);
 
     final additions = discoveredPlanAdditions(state);
 
     expect(additions, hasLength(1));
     expect(additions.single.moduleId, 'cluster');
     expect(additions.single.dids, ['2204']);
+  });
+
+  test('battery DIDs read only on demand stay in the survey', () {
+    final state = DiscoveryState();
+    state.ecus['battery'] = EcuInfo(
+      requestHeader: '17FC007B',
+      responseHeader: '17FE007B',
+      protocol: 7,
+    )..discovered.addAll(['0586', '0587', '0588', '2705', '2710', '271A']);
+
+    final additions = discoveredPlanAdditions(state);
+
+    expect(additions.single.dids, ['0586', '0587', '2705', '2710', '271A']);
   });
 }

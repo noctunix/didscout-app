@@ -214,8 +214,9 @@ class _LiveSignalSpec {
 /// outside temperature, battery temperature, charging power and the
 /// predicted maximum charging power because they are what readings typed
 /// off the vehicle's displays are checked against; the 12 V battery for
-/// its own tile; the battery management's charge counters, energy,
-/// voltages and temperatures for the vehicle data page.
+/// its own tile; the battery management's net charge counter, whose
+/// differences give the HV current on the vehicle data page. The page's
+/// other values are read on demand, see [_onDemandSignals].
 const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
   VehicleSignalIds.speed: _LiveSignalSpec(
     'module7',
@@ -292,97 +293,7 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
     _bmsModuleId,
     '220588',
     _bmsResponseHeader,
-    10000,
-  ),
-  VehicleSignalIds.chargeOut: _LiveSignalSpec(
-    _bmsModuleId,
-    '220586',
-    _bmsResponseHeader,
-    10000,
-  ),
-  VehicleSignalIds.chargeIn: _LiveSignalSpec(
-    _bmsModuleId,
-    '220587',
-    _bmsResponseHeader,
-    10000,
-  ),
-  VehicleSignalIds.energy: _LiveSignalSpec(
-    _bmsModuleId,
-    '22271A',
-    _bmsResponseHeader,
-    10000,
-  ),
-  VehicleSignalIds.packVoltages: _LiveSignalSpec(
-    _bmsModuleId,
-    '222710',
-    _bmsResponseHeader,
     30000,
-  ),
-  VehicleSignalIds.usableCapacity: _LiveSignalSpec(
-    _bmsModuleId,
-    '22271B',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.internalSoc: _LiveSignalSpec(
-    _bmsModuleId,
-    '22271D',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.moduleVoltages: _LiveSignalSpec(
-    _bmsModuleId,
-    '222711',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.tempPairA: _LiveSignalSpec(
-    _bmsModuleId,
-    '222705',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.tempPairB: _LiveSignalSpec(
-    _bmsModuleId,
-    '222713',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.moduleTempMax: _LiveSignalSpec(
-    _bmsModuleId,
-    '221E0E',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.moduleTempMin: _LiveSignalSpec(
-    _bmsModuleId,
-    '221E0F',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.cellVoltageMax: _LiveSignalSpec(
-    _bmsModuleId,
-    '221E33',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.cellVoltageMin: _LiveSignalSpec(
-    _bmsModuleId,
-    '221E34',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.cellSocMax: _LiveSignalSpec(
-    _bmsModuleId,
-    '221E2C',
-    _bmsResponseHeader,
-    60000,
-  ),
-  VehicleSignalIds.cellSocMin: _LiveSignalSpec(
-    _bmsModuleId,
-    '221E2D',
-    _bmsResponseHeader,
-    60000,
   ),
 };
 

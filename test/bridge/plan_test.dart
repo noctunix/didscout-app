@@ -19,10 +19,9 @@ void main() {
   test('every known profile DID is read, plus the base signals', () {
     final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
     // Speed, energy, range, odometer, outside temp., charging power,
-    // battery temp., the tyre probe, the BMS's 06C7/06C8/0319/0340 and
-    // its 16 vehicle data DIDs, plus 22F449/22F442; none of them is also a
-    // profile DID.
-    expect(plan.steps.length, known + 30);
+    // battery temp., the tyre probe, the BMS's 06C7/06C8/0319/0340/0588,
+    // plus 22F449/22F442; none of them is also a profile DID.
+    expect(plan.steps.length, known + 15);
   });
 
   test('only the tyres module is exempt from the quiet-module backoff', () {
@@ -52,21 +51,6 @@ void main() {
       'vag29-7B_2206c7',
       'module6_222af7',
       'vag29-7B_220588',
-      'vag29-7B_220586',
-      'vag29-7B_220587',
-      'vag29-7B_22271a',
-      'vag29-7B_222710',
-      'vag29-7B_22271b',
-      'vag29-7B_22271d',
-      'vag29-7B_222711',
-      'vag29-7B_222705',
-      'vag29-7B_222713',
-      'vag29-7B_221e0e',
-      'vag29-7B_221e0f',
-      'vag29-7B_221e33',
-      'vag29-7B_221e34',
-      'vag29-7B_221e2c',
-      'vag29-7B_221e2d',
       'vag29-7B_2206c8',
       'module7_22f449',
       'module7_22f442',
@@ -184,21 +168,6 @@ void main() {
       'vag29-7B_2206c7',
       'module6_222af7',
       'vag29-7B_220588',
-      'vag29-7B_220586',
-      'vag29-7B_220587',
-      'vag29-7B_22271a',
-      'vag29-7B_222710',
-      'vag29-7B_22271b',
-      'vag29-7B_22271d',
-      'vag29-7B_222711',
-      'vag29-7B_222705',
-      'vag29-7B_222713',
-      'vag29-7B_221e0e',
-      'vag29-7B_221e0f',
-      'vag29-7B_221e33',
-      'vag29-7B_221e34',
-      'vag29-7B_221e2c',
-      'vag29-7B_221e2d',
       'vag29-7B_2206c8',
     ];
 
@@ -222,74 +191,57 @@ void main() {
       expect(intervals['tyres_2218a0'], 120000);
     });
 
-    test('reads the battery management vehicle data DIDs as priority steps '
-        'on its module at their own intervals', () {
-      const intervalsByDid = {
-        '0588': 10000,
-        '0586': 10000,
-        '0587': 10000,
-        '271A': 10000,
-        '2710': 30000,
-        '271B': 60000,
-        '271D': 60000,
-        '2711': 60000,
-        '2705': 60000,
-        '2713': 60000,
-        '1E0E': 60000,
-        '1E0F': 60000,
-        '1E33': 60000,
-        '1E34': 60000,
-        '1E2C': 60000,
-        '1E2D': 60000,
-      };
+    test('reads the net charge counter every 30 s and no other vehicle data '
+        'DID of the battery management as a step', () {
       final steps = {for (final s in scoutOnlyPlan.steps) s.signalId: s};
-      for (final MapEntry(key: did, value: intervalMs)
-          in intervalsByDid.entries) {
-        final step = steps['vag29-7B_22${did.toLowerCase()}'];
-        expect(step, isNotNull, reason: did);
-        expect(step!.command, '22$did', reason: did);
-        expect(step.moduleId, 'vag29-7B', reason: did);
-        expect(step.responseHeader, '17FE007B', reason: did);
-        expect(step.intervalMs, intervalMs, reason: did);
-        expect(step.priority, isTrue, reason: did);
+      final netCharge = steps['vag29-7B_220588']!;
+      expect(netCharge.intervalMs, 30000);
+      expect(netCharge.priority, isTrue);
+      expect(netCharge.responseHeader, '17FE007B');
+      for (final did in [
+        '0586',
+        '0587',
+        '271A',
+        '2710',
+        '271B',
+        '271D',
+        '2711',
+        '2705',
+        '2713',
+        '1E0E',
+        '1E0F',
+        '1E33',
+        '1E34',
+        '1E2C',
+        '1E2D',
+      ]) {
+        expect(steps, isNot(contains('vag29-7B_22${did.toLowerCase()}')));
       }
     });
 
-    test('every live signal the vehicle data page reads is planned', () {
-      final planned = {for (final s in scoutOnlyPlan.steps) s.signalId};
-      for (final id in [
-        VehicleSignalIds.speed,
-        VehicleSignalIds.outsideTemp,
-        VehicleSignalIds.odometer,
-        VehicleSignalIds.gatewayEnergy,
-        VehicleSignalIds.range,
-        VehicleSignalIds.chargePower,
-        VehicleSignalIds.battery12v,
-        VehicleSignalIds.tyreProbe,
-        VehicleSignalIds.batteryTemp,
-        VehicleSignalIds.soc0319,
-        VehicleSignalIds.soc0340,
-        VehicleSignalIds.chargePowerMaxRaw,
-        VehicleSignalIds.netCharge,
-        VehicleSignalIds.chargeOut,
-        VehicleSignalIds.chargeIn,
-        VehicleSignalIds.energy,
-        VehicleSignalIds.packVoltages,
-        VehicleSignalIds.usableCapacity,
-        VehicleSignalIds.internalSoc,
-        VehicleSignalIds.moduleVoltages,
-        VehicleSignalIds.tempPairA,
-        VehicleSignalIds.tempPairB,
-        VehicleSignalIds.moduleTempMax,
-        VehicleSignalIds.moduleTempMin,
-        VehicleSignalIds.cellVoltageMax,
-        VehicleSignalIds.cellVoltageMin,
-        VehicleSignalIds.cellSocMax,
-        VehicleSignalIds.cellSocMin,
-      ]) {
-        expect(planned, contains(id));
-      }
-    });
+    test(
+      'every live signal the fixed plan carries for the vehicle data page is planned',
+      () {
+        final planned = {for (final s in scoutOnlyPlan.steps) s.signalId};
+        for (final id in [
+          VehicleSignalIds.speed,
+          VehicleSignalIds.outsideTemp,
+          VehicleSignalIds.odometer,
+          VehicleSignalIds.gatewayEnergy,
+          VehicleSignalIds.range,
+          VehicleSignalIds.chargePower,
+          VehicleSignalIds.battery12v,
+          VehicleSignalIds.tyreProbe,
+          VehicleSignalIds.batteryTemp,
+          VehicleSignalIds.soc0319,
+          VehicleSignalIds.soc0340,
+          VehicleSignalIds.chargePowerMaxRaw,
+          VehicleSignalIds.netCharge,
+        ]) {
+          expect(planned, contains(id));
+        }
+      },
+    );
 
     test('every command passes the hard guard and the app policy', () {
       final commands = [
@@ -369,27 +321,29 @@ void main() {
       expect(moduleIds.where((id) => id == 'vag29-7B'), hasLength(1));
     });
 
-    test('discovered battery management DIDs that are fixed vehicle data '
-        'steps keep their own interval and are planned once', () {
+    test('a discovered battery management DID that is a fixed step keeps its '
+        'own interval and is planned once, the others join the survey', () {
       final state = DiscoveryState();
       state.ecus['vag29-7B'] = EcuInfo(
         requestHeader: '17FC007B',
         responseHeader: '17FE007B',
         protocol: 7,
-      )..discovered.addAll({'0588', '271A', '2710', '2711', '1E0E', '1E2D'});
+      )..discovered.addAll({'0588', '271A', '2710', '1E0E', '1E2D'});
 
       final withDiscovery = RecordingController.buildPlanForTesting(
         discoveryState: state,
       );
 
-      expect(withDiscovery.steps.map((s) => s.signalId), baseSignalIds);
+      expect(withDiscovery.steps.map((s) => s.signalId), [
+        ...baseSignalIds,
+        'vag29-7B_222710',
+        'vag29-7B_22271a',
+      ]);
       final intervals = {
         for (final s in withDiscovery.steps) s.signalId: s.intervalMs,
       };
-      expect(intervals['vag29-7B_220588'], 10000);
-      expect(intervals['vag29-7B_22271a'], 10000);
-      expect(intervals['vag29-7B_222710'], 30000);
-      expect(intervals['vag29-7B_222711'], 60000);
+      expect(intervals['vag29-7B_220588'], 30000);
+      expect(intervals['vag29-7B_222710'], isNot(30000));
     });
 
     test("a fixed step's DID found under another ECU id is not read twice", () {
@@ -412,16 +366,7 @@ void main() {
           '1E0E',
           '1E2D',
           '1E33',
-          '0586',
-          '0587',
           '0588',
-          '2705',
-          '2710',
-          '2711',
-          '2713',
-          '271A',
-          '271B',
-          '271D',
         });
 
       final withDiscovery = RecordingController.buildPlanForTesting(
@@ -636,7 +581,7 @@ void main() {
       );
 
       final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
-      expect(withoutDiscovery.steps, hasLength(known + 30));
+      expect(withoutDiscovery.steps, hasLength(known + 15));
       expect(
         withoutDiscovery.steps.map((s) => s.signalId),
         isNot(contains('ecus11-7B0_222a00')),

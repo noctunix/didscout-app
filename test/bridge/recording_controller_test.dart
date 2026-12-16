@@ -1056,13 +1056,6 @@ void main() {
         );
       }
 
-      /// 2710 with a total pack voltage of 392.2 V.
-      ObdSignalExchangeMessage packVoltages(Duration age) => bmsExchange(
-        VehicleSignalIds.packVoltages,
-        bmsReply([0x62, 0x27, 0x10, 0x07, 0xAA, 0x07, 0xA8, 0x0F, 0x52, 0, 0]),
-        age,
-      );
-
       ObdSignalExchangeMessage chargePowerMaxRaw(int raw, Duration age) =>
           bmsExchange(
             VehicleSignalIds.chargePowerMaxRaw,
@@ -1165,11 +1158,7 @@ void main() {
         final intervals = controller.vehicleData.plannedIntervals;
         expect(
           intervals[VehicleSignalIds.netCharge],
-          const Duration(seconds: 10),
-        );
-        expect(
-          intervals[VehicleSignalIds.moduleVoltages],
-          const Duration(minutes: 1),
+          const Duration(seconds: 30),
         );
         expect(
           intervals[VehicleSignalIds.speed],
@@ -1181,27 +1170,15 @@ void main() {
         await controller.stop();
       });
 
-      test('the HV current follows two net charge samples, and the power '
-          'the pack voltage', () async {
+      test('the HV current follows two net charge samples', () async {
         await pollWith([netCharge(0, const Duration(seconds: 20))]);
         expect(controller.vehicleData.hvCurrent, isNull);
 
-        await pollAgainWith([
-          netCharge(1200, const Duration(seconds: 10)),
-          packVoltages(const Duration(seconds: 10)),
-        ]);
+        await pollAgainWith([netCharge(1200, const Duration(seconds: 10))]);
 
         final current = controller.vehicleData.hvCurrent;
         expect(current?.amperes, 120);
         expect(current?.at.toUtc(), now.subtract(const Duration(seconds: 10)));
-        final groups = buildVehicleData(
-          info: controller.liveInfo,
-          snapshot: controller.vehicleData,
-          now: now,
-        );
-        expect(groups.first.rows[2].valueText, '+120.0 A');
-        // 120 A * 392.2 V = 47.064 kW.
-        expect(groups.first.rows[3].valueText, '+47.1 kW');
 
         await controller.stop();
       });
