@@ -28,6 +28,8 @@ Every command sent to the adapter passes an allow-list before it leaves the devi
 - Phase buttons (drive / charge / stand / park) to mark what the vehicle is doing.
 - Reading tiles for the values on the vehicle's displays, prefilled with the live value
   where the app decodes one, so a reading only needs a confirm or a correction.
+- A vehicle data page with every live value the app decodes (drive, HV battery, charging,
+  12 V battery, tyres), each with its age and how far it can be trusted.
 - Discovery of answering ECUs and DIDs while recording, with the DIDs whose values move
   sampled more often.
 - Guided experiments: the owner takes one action and undoes it, with the target ECUs'

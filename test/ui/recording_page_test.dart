@@ -333,6 +333,18 @@ void main() {
     expect(button.onPressed, isNull);
   });
 
+  testWidgets('the app bar action "Vehicle data" opens the vehicle data page', (
+    tester,
+  ) async {
+    await pumpPage(tester);
+
+    await tester.tap(find.byTooltip('Vehicle data'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(AppBar, 'Vehicle data'), findsOneWidget);
+    expect(find.text('No live data'), findsOneWidget);
+  });
+
   testWidgets('Stop asks first, hides sharing while recording, and the '
       'share button is enabled once finished', (tester) async {
     final controller = _fakeController();

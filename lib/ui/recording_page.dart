@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../bridge/connection_status.dart';
 import '../bridge/recording_controller.dart';
 import '../capture/readings.dart';
+import '../capture/vehicle_data.dart';
 import '../discovery/discovery_ui_state.dart';
 import '../discovery/scout_status.dart';
 import '../power/power_monitor.dart';
@@ -20,6 +21,7 @@ import 'reading_tiles.dart';
 import 'recordings_page.dart';
 import 'settings_page.dart';
 import 'testplan_card.dart';
+import 'vehicle_data_page.dart';
 
 /// The default [RecordingPage.onShare]: hands [paths] to the platform share
 /// sheet as files.
@@ -127,6 +129,23 @@ class _RecordingPageState extends State<RecordingPage> {
         builder: (context) => FaultMemoryPage(
           listenable: _controller,
           memories: () => _controller.faultMemories,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openVehicleData() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => VehicleDataPage(
+          listenable: _controller,
+          groups: (now) => buildVehicleData(
+            info: _controller.liveInfo,
+            snapshot: _controller.vehicleData,
+            now: now,
+          ),
+          recording: () => _controller.phase == RecordingPhase.recording,
+          connection: () => _controller.connectionStatus,
         ),
       ),
     );
@@ -319,6 +338,11 @@ class _RecordingPageState extends State<RecordingPage> {
       appBar: AppBar(
         title: const Text('didscout'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.dashboard_outlined),
+            tooltip: 'Vehicle data',
+            onPressed: _openVehicleData,
+          ),
           IconButton(
             icon: const Icon(Icons.settings),
             tooltip: 'Settings',
