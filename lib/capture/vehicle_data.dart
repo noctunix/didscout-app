@@ -176,10 +176,21 @@ enum VehicleDataConfidence {
   estimate,
 }
 
+/// The rows the page picks out of its groups, which its layout cannot
+/// find by label because labels repeat across groups (`State of charge`).
+enum VehicleDataRowId {
+  stateOfCharge,
+  hvPower,
+  batteryTemperature,
+  range,
+  moduleVoltages,
+}
+
 /// One line of the vehicle data page.
 @immutable
 class VehicleDataRow {
   const VehicleDataRow({
+    this.id,
     required this.label,
     required this.confidence,
     required this.source,
@@ -188,6 +199,9 @@ class VehicleDataRow {
     this.stale = false,
     this.series,
   });
+
+  /// Which of the rows the page singles out this is; null for all others.
+  final VehicleDataRowId? id;
 
   /// A short English name, e.g. `Energy content`.
   final String label;
@@ -269,6 +283,7 @@ List<VehicleDataGroup> buildVehicleData({
     VehicleDataGroup('HV battery', [
       b.signal<double>(
         VehicleSignalIds.soc0319,
+        id: VehicleDataRowId.stateOfCharge,
         label: 'State of charge',
         confidence: VehicleDataConfidence.verified,
         source: 'BMS 0319 (rounded up as the display does)',
@@ -301,6 +316,7 @@ List<VehicleDataGroup> buildVehicleData({
       ),
       b.signal<int>(
         VehicleSignalIds.range,
+        id: VehicleDataRowId.range,
         label: 'Range',
         confidence: VehicleDataConfidence.verified,
         source: 'Gateway 2AB6',
@@ -309,6 +325,7 @@ List<VehicleDataGroup> buildVehicleData({
       ),
       b.signal<double>(
         VehicleSignalIds.batteryTemp,
+        id: VehicleDataRowId.batteryTemperature,
         label: 'Battery temp.',
         confidence: VehicleDataConfidence.verified,
         source: 'BMS 1E10',
@@ -405,6 +422,7 @@ List<VehicleDataGroup> buildVehicleData({
       ),
       b.signal<List<double>>(
         VehicleSignalIds.moduleVoltages,
+        id: VehicleDataRowId.moduleVoltages,
         label: 'Module voltages',
         confidence: VehicleDataConfidence.plausible,
         source: 'BMS 2711',
@@ -508,13 +526,20 @@ class _RowBuilder {
   VehicleDataRow _unread(
     String label,
     VehicleDataConfidence confidence,
-    String source,
-  ) => VehicleDataRow(label: label, confidence: confidence, source: source);
+    String source, {
+    VehicleDataRowId? id,
+  }) => VehicleDataRow(
+    id: id,
+    label: label,
+    confidence: confidence,
+    source: source,
+  );
 
   /// A row decoded from [signalId]'s held payload; unread while there is
   /// none or [decode] rejects it.
   VehicleDataRow signal<T extends Object>(
     String signalId, {
+    VehicleDataRowId? id,
     required String label,
     required VehicleDataConfidence confidence,
     required String source,
@@ -525,9 +550,10 @@ class _RowBuilder {
     final sample = snapshot.samples[signalId];
     final value = sample == null ? null : decode(sample.payload);
     if (sample == null || value == null) {
-      return _unread(label, confidence, source);
+      return _unread(label, confidence, source, id: id);
     }
     return VehicleDataRow(
+      id: id,
       label: label,
       confidence: confidence,
       source: source,
@@ -564,9 +590,15 @@ class _RowBuilder {
         ? null
         : decodeBmsPackVoltages(packPayload.payload)?.totalV;
     if (current == null || totalV == null) {
-      return _unread(label, VehicleDataConfidence.plausible, source);
+      return _unread(
+        label,
+        VehicleDataConfidence.plausible,
+        source,
+        id: VehicleDataRowId.hvPower,
+      );
     }
     return VehicleDataRow(
+      id: VehicleDataRowId.hvPower,
       label: label,
       confidence: VehicleDataConfidence.plausible,
       source: source,

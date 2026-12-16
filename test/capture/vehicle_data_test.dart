@@ -171,6 +171,30 @@ void main() {
       expect(groups[4].rows, hasLength(8));
     });
 
+    test('the rows the page singles out carry their id, read or not', () {
+      for (final groups in [
+        build(VehicleDataSnapshot.empty),
+        build(
+          snapshotOf({
+            VehicleSignalIds.moduleVoltages: u16s(List.filled(12, 3700)),
+          }),
+        ),
+      ]) {
+        final ids = {
+          for (final g in groups)
+            for (final r in g.rows)
+              if (r.id != null) r.id!: '${g.title}/${r.label}',
+        };
+        expect(ids, {
+          VehicleDataRowId.stateOfCharge: 'HV battery/State of charge',
+          VehicleDataRowId.hvPower: 'Drive/HV power',
+          VehicleDataRowId.batteryTemperature: 'HV battery/Battery temp.',
+          VehicleDataRowId.range: 'HV battery/Range',
+          VehicleDataRowId.moduleVoltages: 'HV battery/Module voltages',
+        });
+      }
+    });
+
     test('rows not read yet have no value, time or stale flag', () {
       final groups = build(VehicleDataSnapshot.empty);
 
