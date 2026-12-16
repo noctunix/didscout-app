@@ -588,4 +588,145 @@ void main() {
       );
     });
   });
+
+  group('grouped battery management reads', () {
+    final groupedOn = const AppSettings.defaultValues().copyWith(
+      groupBmsReads: true,
+    );
+    const bmsSingleIds = [
+      'vag29-7B_221e10',
+      'vag29-7B_220319',
+      'vag29-7B_220340',
+      'vag29-7B_2206c7',
+      'vag29-7B_220588',
+      'vag29-7B_2206c8',
+    ];
+
+    DiscoveryState bmsState(MultiDidSupport support, {String id = 'vag29-7B'}) {
+      final state = DiscoveryState();
+      state.ecus[id] = EcuInfo(
+        requestHeader: '17FC007B',
+        responseHeader: '17FE007B',
+        protocol: 7,
+        multiDid: support,
+      );
+      return state;
+    }
+
+    List<(String, String, int, bool, String?)> shapeOf(ObdPlanMessage plan) => [
+      for (final s in plan.steps)
+        (s.signalId, s.command, s.intervalMs, s.priority, s.responseHeader),
+    ];
+
+    final today = shapeOf(RecordingController.buildPlanForTesting());
+
+    test('stay single reads while the setting is off', () {
+      final plan = RecordingController.buildPlanForTesting(
+        discoveryState: bmsState(MultiDidSupport.supported),
+      );
+
+      expect(shapeOf(plan), today);
+    });
+
+    test('stay single reads while discovery has not calibrated the ECU', () {
+      for (final state in [
+        DiscoveryState(),
+        bmsState(MultiDidSupport.unknown),
+        bmsState(MultiDidSupport.unsupported),
+      ]) {
+        final plan = RecordingController.buildPlanForTesting(
+          settings: groupedOn,
+          discoveryState: state,
+        );
+
+        expect(shapeOf(plan), today);
+      }
+    });
+
+    test('become two priority requests of three DIDs once supported', () {
+      final plan = RecordingController.buildPlanForTesting(
+        settings: groupedOn,
+        discoveryState: bmsState(MultiDidSupport.supported),
+      );
+
+      final bms = [
+        for (final s in plan.steps)
+          if (s.moduleId == 'vag29-7B') s,
+      ];
+      expect(
+        [for (final s in bms) s.signalId],
+        ['vag29-7B_221e1003190340', 'vag29-7B_2206c7058806c8'],
+      );
+      expect(
+        [for (final s in bms) s.command],
+        ['221E1003190340', '2206C7058806C8'],
+      );
+      for (final step in bms) {
+        expect(step.intervalMs, 30000);
+        expect(step.priority, isTrue);
+        expect(step.responseHeader, '17FE007B');
+      }
+      final ids = plan.steps.map((s) => s.signalId).toList();
+      expect(ids.toSet().intersection(bmsSingleIds.toSet()), isEmpty);
+      expect(ids.toSet(), hasLength(ids.length));
+      expect(plan.steps, hasLength(today.length - 4));
+    });
+
+    test('leave every other step as it is', () {
+      final plan = RecordingController.buildPlanForTesting(
+        settings: groupedOn,
+        discoveryState: bmsState(MultiDidSupport.supported),
+      );
+
+      expect(
+        shapeOf(plan).where((s) => !s.$1.startsWith('vag29-7B_')).toList(),
+        today.where((s) => !s.$1.startsWith('vag29-7B_')).toList(),
+      );
+    });
+
+    test('find the ECU by its request header under another id', () {
+      final plan = RecordingController.buildPlanForTesting(
+        settings: groupedOn,
+        discoveryState: bmsState(MultiDidSupport.supported, id: 'ecus29-7B'),
+      );
+
+      expect(
+        plan.steps.map((s) => s.command),
+        containsAll(['221E1003190340', '2206C7058806C8']),
+      );
+    });
+
+    test('are not planned again as single reads of known or discovered '
+        'DIDs', () {
+      final state = bmsState(MultiDidSupport.supported)
+        ..ecus['vag29-7B']!.discovered.addAll({'0319', '06C8', '1E10', '2222'});
+      final plan = RecordingController.buildPlanForTesting(
+        settings: groupedOn.copyWith(
+          recordingMode: RecordingMode.scoutAndRecordKnown,
+        ),
+        discoveryState: state,
+      );
+
+      final ids = plan.steps.map((s) => s.signalId).toList();
+      expect(ids.toSet().intersection(bmsSingleIds.toSet()), isEmpty);
+      expect(ids, contains('vag29-7B_222222'));
+      expect(ids.toSet(), hasLength(ids.length));
+    });
+
+    test('pass the hard guard and the app policy', () {
+      final plan = RecordingController.buildPlanForTesting(
+        settings: groupedOn,
+        discoveryState: bmsState(MultiDidSupport.supported),
+      );
+
+      final commands = [
+        ...plan.init,
+        for (final m in plan.modules) ...m.setup,
+        for (final s in plan.steps) s.command,
+      ];
+      for (final command in commands) {
+        expect(filter.check(command), isA<GuardAllowed>(), reason: command);
+      }
+    });
+  });
 }

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:flutter/foundation.dart';
 import 'package:obdbridge/obdbridge.dart';
@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:uuid/uuid.dart';
 
 import '../capture/fault_memory.dart';
+import '../capture/grouped_reads.dart';
 import '../capture/isotp.dart';
 import '../capture/readings.dart';
 import '../capture/vehicle_data.dart';
@@ -522,6 +523,85 @@ const int _minReadCostMs = 150;
 /// reads only run in the poller's idle time.
 const int _maxSurveyReadPercent = 40;
 
+/// One planned ReadDataByIdentifier request carrying several of
+/// [_bmsModuleId]'s fixed DIDs, which replaces their single-DID steps.
+class _GroupedRead {
+  const _GroupedRead({required this.intervalMs, required this.members});
+
+  final int intervalMs;
+
+  /// The DIDs requested, in request order, with the signal id each one has
+  /// as a single-DID step.
+  final List<({String did, String signalId})> members;
+
+  String get command => '22${members.map((member) => member.did).join()}';
+
+  String get signalId => signalIdFor(_bmsModuleId, command);
+
+  String get responseHeader => _bmsResponseHeader;
+}
+
+/// Whether discovery has calibrated [_bmsModuleId]'s ECU for grouped reads.
+/// Discovery keys it by module id; an entry stored under another id is
+/// found by its request header.
+bool _bmsSupportsGroupedReads(DiscoveryState discoveryState) {
+  final ecu =
+      discoveryState.ecus[_bmsModuleId] ??
+      discoveryState.ecus.values
+          .where((ecu) => ecu.requestHeader == _bmsRequestHeader)
+          .firstOrNull;
+  return ecu?.multiDid == MultiDidSupport.supported;
+}
+
+/// The grouped reads [_bmsModuleId]'s fixed steps are planned as, empty
+/// unless [AppSettings.groupBmsReads] is on and [discoveryState] has the
+/// ECU calibrated as [MultiDidSupport.supported].
+///
+/// The steps of one interval, taken in plan order -- [_liveSignalSpecs]
+/// first, then [_bmsExtraDids] -- are chunked into requests of
+/// [maxDidsPerGroupedRead]; only DIDs with a known reply length qualify,
+/// and a chunk of one stays a single-DID step. Plan order puts the state of
+/// charge and battery temperature DIDs (`1E10`, `0319`, `0340`) into the
+/// first request and the charging DIDs (`06C7`, `0588`, `06C8`) into the
+/// second, so a request that fails for the less central values cannot take
+/// the core signals with it.
+List<_GroupedRead> _bmsGroupedReads(
+  AppSettings settings,
+  DiscoveryState discoveryState,
+) {
+  if (!settings.groupBmsReads || !_bmsSupportsGroupedReads(discoveryState)) {
+    return const [];
+  }
+  final byInterval = <int, List<({String did, String signalId})>>{};
+  void add(int intervalMs, String signalId, String command) {
+    final did = command.substring(2).toUpperCase();
+    if (bmsReplyLengths.containsKey(did)) {
+      (byInterval[intervalMs] ??= []).add((did: did, signalId: signalId));
+    }
+  }
+
+  for (final MapEntry(key: signalId, value: spec) in _liveSignalSpecs.entries) {
+    if (spec.moduleId == _bmsModuleId) {
+      add(spec.plannedIntervalMs(settings), signalId, spec.command);
+    }
+  }
+  for (final did in _bmsExtraDids) {
+    add(_bmsExtraDidIntervalMs, signalIdFor(_bmsModuleId, '22$did'), '22$did');
+  }
+  return [
+    for (final MapEntry(key: intervalMs, value: members) in byInterval.entries)
+      for (var i = 0; i < members.length; i += maxDidsPerGroupedRead)
+        if (members.length - i > 1)
+          _GroupedRead(
+            intervalMs: intervalMs,
+            members: members.sublist(
+              i,
+              min(i + maxDidsPerGroupedRead, members.length),
+            ),
+          ),
+  ];
+}
+
 /// A recurring DID read planned on top of the fixed steps, before the
 /// survey interval is settled.
 class _RecurringRead {
@@ -676,6 +756,11 @@ class RecordingController extends ChangeNotifier {
   DateTime? _battery12vRequestedAt;
 
   final VehicleDataStore _vehicleData = VehicleDataStore();
+
+  /// The grouped reads the running recording's plan carries, by signal id;
+  /// fixed when the plan is built, so a settings change mid-recording does
+  /// not change how the replies are read.
+  Map<String, _GroupedRead> _plannedGroupedReads = const {};
 
   /// The last sample of every live signal read during this recording,
   /// however old, with the planned intervals that tell when a sample went
@@ -1689,7 +1774,8 @@ class RecordingController extends ChangeNotifier {
       }
 
       _setPhase(RecordingPhase.startingRecording);
-      final plan = _buildPlan(_settings, discoveryState);
+      final groupedReads = _bmsGroupedReads(_settings, discoveryState);
+      final plan = _buildPlan(_settings, discoveryState, groupedReads);
       final started = await _bridge.startRecording(
         ObdStartRecordingRequest(
           sessionId: sessionId,
@@ -1731,6 +1817,9 @@ class RecordingController extends ChangeNotifier {
         RecordingPhase.recording,
         adapter.advertisedName ?? adapter.handle,
       );
+      _plannedGroupedReads = {
+        for (final read in groupedReads) read.signalId: read,
+      };
       _startTicking();
       _startDiscovery(discoveryState, {
         for (final module in plan.modules) module.moduleId,
@@ -1809,6 +1898,7 @@ class RecordingController extends ChangeNotifier {
     _tyreWatchTimer?.cancel();
     _tyreWatchTimer = null;
     _liveInfo = LiveVehicleInfo.empty;
+    _plannedGroupedReads = const {};
     _speedReadAt = null;
     _linkState = null;
     _connectionStatus = null;
@@ -2558,7 +2648,15 @@ class RecordingController extends ChangeNotifier {
   /// state exchanges carry, for [_pollConnectionStatus].
   Future<void> _pollLiveState() async {
     try {
-      final state = await _bridge.liveState(_liveSignalSpecs.keys.toList());
+      final groupedMemberIds = {
+        for (final read in _plannedGroupedReads.values)
+          for (final member in read.members) member.signalId,
+      };
+      final state = await _bridge.liveState([
+        for (final signalId in _liveSignalSpecs.keys)
+          if (!groupedMemberIds.contains(signalId)) signalId,
+        ..._plannedGroupedReads.keys,
+      ]);
       // A poll in flight when ticking stopped must not refill what ending
       // the recording just cleared.
       if (_tickTimer == null) return;
@@ -2575,29 +2673,17 @@ class RecordingController extends ChangeNotifier {
       int? socBms0340Percent;
       Uint8List? bms06c7Payload;
       DateTime? newSpeedReadAt;
-      for (final exchange in state.exchanges) {
-        if (exchange.transport != ObdTransportStatusMessage.ok ||
-            exchange.rawResponseText == null) {
-          continue;
+
+      // The one place a live signal's payload is taken in, whether it came
+      // from its own read or out of a grouped one.
+      void accept(String signalId, Uint8List payload, DateTime receivedAt) {
+        _vehicleData.hold(signalId, payload, receivedAt);
+        if (signalId != _battery12vSignalId &&
+            now.difference(receivedAt) >
+                _liveSignalSpecs[signalId]!.freshnessWindow(_settings)) {
+          return;
         }
-        final spec = _liveSignalSpecs[exchange.signalId];
-        final receivedAtEpochMs = exchange.receivedAtEpochMs;
-        if (spec == null || receivedAtEpochMs == null) continue;
-        final receivedAt = DateTime.fromMillisecondsSinceEpoch(
-          receivedAtEpochMs,
-        );
-        final payload = decodePositivePayload(
-          spec.command,
-          exchange.rawResponseText!,
-          spec.responseHeader,
-        );
-        if (payload == null) continue;
-        _vehicleData.hold(exchange.signalId, payload, receivedAt);
-        if (exchange.signalId != _battery12vSignalId &&
-            now.difference(receivedAt) > spec.freshnessWindow(_settings)) {
-          continue;
-        }
-        switch (exchange.signalId) {
+        switch (signalId) {
           case VehicleSignalIds.speed:
             speedKmh = decodeSpeedKmh(payload);
             if (receivedAt != _speedReadAt) newSpeedReadAt = receivedAt;
@@ -2627,6 +2713,42 @@ class RecordingController extends ChangeNotifier {
               _holdBattery12v(reading, receivedAt);
             }
         }
+      }
+
+      for (final exchange in state.exchanges) {
+        final raw = exchange.rawResponseText;
+        final receivedAtEpochMs = exchange.receivedAtEpochMs;
+        if (exchange.transport != ObdTransportStatusMessage.ok ||
+            raw == null ||
+            receivedAtEpochMs == null) {
+          continue;
+        }
+        final receivedAt = DateTime.fromMillisecondsSinceEpoch(
+          receivedAtEpochMs,
+        );
+        if (_plannedGroupedReads[exchange.signalId] case final read?) {
+          final payloads = splitGroupedReadReply(
+            command: read.command,
+            response: raw,
+            responseHeader: read.responseHeader,
+            lengths: bmsReplyLengths,
+          );
+          if (payloads == null) continue;
+          for (final member in read.members) {
+            if (_liveSignalSpecs.containsKey(member.signalId)) {
+              accept(member.signalId, payloads[member.did]!, receivedAt);
+            }
+          }
+          continue;
+        }
+        final spec = _liveSignalSpecs[exchange.signalId];
+        if (spec == null) continue;
+        final payload = decodePositivePayload(
+          spec.command,
+          raw,
+          spec.responseHeader,
+        );
+        if (payload != null) accept(exchange.signalId, payload, receivedAt);
       }
       final chargePowerMax = estimateChargePowerMax(
         bms06c7Payload: bms06c7Payload,
@@ -2854,14 +2976,20 @@ class RecordingController extends ChangeNotifier {
   static ObdPlanMessage buildPlanForTesting({
     AppSettings? settings,
     DiscoveryState? discoveryState,
-  }) => _buildPlan(
-    settings ?? const AppSettings.defaultValues(),
-    discoveryState ?? DiscoveryState(),
-  );
+  }) {
+    final plannedSettings = settings ?? const AppSettings.defaultValues();
+    final state = discoveryState ?? DiscoveryState();
+    return _buildPlan(
+      plannedSettings,
+      state,
+      _bmsGroupedReads(plannedSettings, state),
+    );
+  }
 
   static ObdPlanMessage _buildPlan(
     AppSettings settings,
     DiscoveryState discoveryState,
+    List<_GroupedRead> groupedReads,
   ) {
     final module7 = ObdModuleMessage(
       moduleId: 'module7',
@@ -2912,24 +3040,39 @@ class RecordingController extends ChangeNotifier {
 
     final adapterSequence = _adapterSequence(settings);
 
+    final groupedSignalIds = {
+      for (final read in groupedReads)
+        for (final member in read.members) member.signalId,
+    };
     final fixedSteps = [
       for (final MapEntry(key: signalId, value: spec)
           in _liveSignalSpecs.entries)
-        ObdStepMessage(
-          signalId: signalId,
-          moduleId: spec.moduleId,
-          command: spec.command,
-          responseHeader: spec.responseHeader,
-          intervalMs: spec.plannedIntervalMs(settings),
-          priority: true,
-        ),
+        if (!groupedSignalIds.contains(signalId))
+          ObdStepMessage(
+            signalId: signalId,
+            moduleId: spec.moduleId,
+            command: spec.command,
+            responseHeader: spec.responseHeader,
+            intervalMs: spec.plannedIntervalMs(settings),
+            priority: true,
+          ),
       for (final did in _bmsExtraDids)
+        if (!groupedSignalIds.contains(signalIdFor(_bmsModuleId, '22$did')))
+          ObdStepMessage(
+            signalId: signalIdFor(_bmsModuleId, '22$did'),
+            moduleId: _bmsModuleId,
+            command: '22$did',
+            responseHeader: _bmsResponseHeader,
+            intervalMs: _bmsExtraDidIntervalMs,
+            priority: true,
+          ),
+      for (final read in groupedReads)
         ObdStepMessage(
-          signalId: signalIdFor(_bmsModuleId, '22$did'),
+          signalId: read.signalId,
           moduleId: _bmsModuleId,
-          command: '22$did',
-          responseHeader: _bmsResponseHeader,
-          intervalMs: _bmsExtraDidIntervalMs,
+          command: read.command,
+          responseHeader: read.responseHeader,
+          intervalMs: read.intervalMs,
           priority: true,
         ),
       if (recordKnown) ...[
@@ -2951,7 +3094,12 @@ class RecordingController extends ChangeNotifier {
         ),
       ],
     ];
-    final fixedSignalIds = {for (final step in fixedSteps) step.signalId};
+    // A grouped DID is still a fixed one: a profile or discovered read of
+    // it must not be planned singly on top of the group.
+    final fixedSignalIds = {
+      for (final step in fixedSteps) step.signalId,
+      ...groupedSignalIds,
+    };
     final knownReads = [
       // A profile DID that is also a fixed step keeps the fixed interval.
       if (recordKnown)
