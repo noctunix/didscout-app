@@ -9,7 +9,6 @@ import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:uuid/uuid.dart';
 
 import '../capture/fault_memory.dart';
-import '../capture/grouped_reads.dart';
 import '../capture/isotp.dart';
 import '../capture/readings.dart';
 import '../capture/vehicle_data.dart';
@@ -38,6 +37,7 @@ import '../settings/settings_repository.dart';
 import 'bridge_read_executor.dart';
 import 'connection_status.dart';
 import 'didscout_policy.dart';
+import 'src/live_state_decoder.dart';
 import 'src/recording_plan.dart';
 import 'src/recording_signals.dart';
 
@@ -2113,115 +2113,25 @@ class RecordingController extends ChangeNotifier {
       if (_tickTimer == null) return;
       final now = _now();
       _linkState = state.link.state;
-      int? speedKmh;
-      double? odometerKm;
-      int? outsideTempC;
-      int? rangeKm;
-      int? storedEnergyWh;
-      double? batteryTempC;
-      double? chargePowerKw;
-      int? socBms0319Percent;
-      int? socBms0340Percent;
-      Uint8List? bms06c7Payload;
-      DateTime? newSpeedReadAt;
-
-      // The one place a live signal's payload is taken in, whether it came
-      // from its own read or out of a grouped one.
-      void accept(String signalId, Uint8List payload, DateTime receivedAt) {
-        _vehicleData.hold(signalId, payload, receivedAt);
-        if (signalId != battery12vSignalId &&
-            now.difference(receivedAt) >
-                liveSignalSpecs[signalId]!.freshnessWindow(_settings)) {
-          return;
-        }
-        switch (signalId) {
-          case VehicleSignalIds.speed:
-            speedKmh = decodeSpeedKmh(payload);
-            if (receivedAt != _speedReadAt) newSpeedReadAt = receivedAt;
-            _speedReadAt = receivedAt;
-          case VehicleSignalIds.outsideTemp:
-            outsideTempC = decodeOutsideTempC(payload);
-          case VehicleSignalIds.odometer:
-            odometerKm = decodeOdometerKm(payload);
-          case VehicleSignalIds.range:
-            rangeKm = decodeRangeKm(payload);
-          case VehicleSignalIds.gatewayEnergy:
-            storedEnergyWh = decodeStoredEnergyWh(payload);
-          case VehicleSignalIds.chargePower:
-            chargePowerKw = decodeChargePowerKw(payload);
-          case VehicleSignalIds.batteryTemp:
-            batteryTempC = decodeBatteryTempC(payload);
-          case VehicleSignalIds.soc0319:
-            final soc = decodeBmsSocPercent0319(payload);
-            socBms0319Percent = soc == null ? null : displaySocPercent(soc);
-          case VehicleSignalIds.soc0340:
-            final soc = decodeBmsSocPercent0340(payload);
-            socBms0340Percent = soc == null ? null : displaySocPercent(soc);
-          case VehicleSignalIds.chargePowerMaxRaw:
-            bms06c7Payload = payload;
-          case battery12vSignalId:
-            if (decodeBattery12v(payload) case final reading?) {
-              _holdBattery12v(reading, receivedAt);
-            }
-        }
-      }
-
-      for (final exchange in state.exchanges) {
-        final raw = exchange.rawResponseText;
-        final receivedAtEpochMs = exchange.receivedAtEpochMs;
-        if (exchange.transport != ObdTransportStatusMessage.ok ||
-            raw == null ||
-            receivedAtEpochMs == null) {
-          continue;
-        }
-        final receivedAt = DateTime.fromMillisecondsSinceEpoch(
-          receivedAtEpochMs,
-        );
-        if (_plannedGroupedReads[exchange.signalId] case final read?) {
-          final payloads = splitGroupedReadReply(
-            command: read.command,
-            response: raw,
-            responseHeader: read.responseHeader,
-            lengths: bmsReplyLengths,
-          );
-          if (payloads == null) continue;
-          for (final member in read.members) {
-            if (liveSignalSpecs.containsKey(member.signalId)) {
-              accept(member.signalId, payloads[member.did]!, receivedAt);
-            }
-          }
-          continue;
-        }
-        final spec = liveSignalSpecs[exchange.signalId];
-        if (spec == null) continue;
-        final payload = decodePositivePayload(
-          spec.command,
-          raw,
-          spec.responseHeader,
-        );
-        if (payload != null) accept(exchange.signalId, payload, receivedAt);
-      }
-      final chargePowerMax = estimateChargePowerMax(
-        bms06c7Payload: bms06c7Payload,
-        storedEnergyWh: storedEnergyWh,
-        batteryTempC: batteryTempC,
+      final decoded = decodeLiveState(
+        state.exchanges,
+        now: now,
+        settings: _settings,
+        plannedGroupedReads: _plannedGroupedReads,
+        previousSpeedReadAt: _speedReadAt,
       );
-      _liveInfo = LiveVehicleInfo(
-        speedKmh: speedKmh,
-        odometerKm: odometerKm,
-        outsideTempC: outsideTempC,
-        rangeKm: rangeKm,
-        storedEnergyWh: storedEnergyWh,
-        batteryTempC: batteryTempC,
-        chargePowerKw: chargePowerKw,
-        socBms0319Percent: socBms0319Percent,
-        socBms0340Percent: socBms0340Percent,
-        chargePowerMaxEstimateKw: chargePowerMax?.kw,
-        chargePowerMaxSource: chargePowerMax?.source,
+      for (final sample in decoded.samples) {
+        _vehicleData.hold(sample.signalId, sample.payload, sample.receivedAt);
+      }
+      _speedReadAt = decoded.speedReadAt;
+      if (decoded.battery12v case final held?) {
+        _holdBattery12v(held.reading, held.at);
+      }
+      _liveInfo = decoded.toInfo(
         battery12v: _battery12vHeld,
         tyreValues: Map.unmodifiable(_tyreHeld),
       );
-      _updateAutomaticPhase(speedKmh, newSpeedReadAt);
+      _updateAutomaticPhase(decoded.speedKmh, decoded.newSpeedReadAt);
     } catch (_) {
       _liveInfo = LiveVehicleInfo.empty;
       _speedReadAt = null;
