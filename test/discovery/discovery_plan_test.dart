@@ -107,6 +107,24 @@ void main() {
       responseHeader: '18DAF106',
       protocol: 7,
     )..discovered.add('F4A6');
+    state.ecus['battery'] =
+        EcuInfo(
+            requestHeader: '17FC007B',
+            responseHeader: '17FE007B',
+            protocol: 7,
+          )
+          ..discovered.addAll([
+            '0586',
+            '0587',
+            '0588',
+            '2705',
+            '2710',
+            '2711',
+            '2713',
+            '271A',
+            '271B',
+            '271D',
+          ]);
 
     final additions = discoveredPlanAdditions(state);
 

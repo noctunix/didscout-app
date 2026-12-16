@@ -412,6 +412,16 @@ void main() {
           '1E0E',
           '1E2D',
           '1E33',
+          '0586',
+          '0587',
+          '0588',
+          '2705',
+          '2710',
+          '2711',
+          '2713',
+          '271A',
+          '271B',
+          '271D',
         });
 
       final withDiscovery = RecordingController.buildPlanForTesting(
