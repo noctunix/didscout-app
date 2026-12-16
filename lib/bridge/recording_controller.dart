@@ -40,6 +40,7 @@ import 'didscout_policy.dart';
 import 'src/live_state_decoder.dart';
 import 'src/recording_plan.dart';
 import 'src/recording_signals.dart';
+import 'src/vehicle_data_reads.dart';
 
 export 'src/recording_plan.dart' show quietModuleBackoffMs;
 
@@ -95,17 +96,6 @@ const Duration _battery12vRequestTimeout = Duration(seconds: 15);
 
 /// A probe answer older than this no longer says the ECU is awake.
 const Duration _tyresProbeAwakeWindow = Duration(seconds: 10);
-
-/// A manual refresh of the vehicle data awaiting its results.
-class _VehicleDataRefresh {
-  _VehicleDataRefresh(this.remaining);
-
-  /// Signal ids the refresh still waits for: their own read is queued or
-  /// about to be.
-  final Set<String> remaining;
-  final Completer<void> done = Completer<void>();
-  Timer? timeout;
-}
 
 /// [RecordingController]'s state machine. UI code decides what to show and
 /// which buttons to enable purely from [RecordingController.phase] (plus
@@ -236,30 +226,18 @@ class RecordingController extends ChangeNotifier {
 
   final Duration _vehicleDataInterval;
   final Duration _vehicleDataRefreshTimeout;
-  bool _vehicleDataVisible = false;
-  Timer? _vehicleDataTimer;
-
-  /// Timer ticks since the last full batch was accepted.
-  int _vehicleDataTicks = 0;
-
-  /// Whether the next batch reads every signal, not only the fast ones;
-  /// stays set until the bridge has accepted such a batch.
-  bool _vehicleDataFullDue = false;
-  _VehicleDataRefresh? _vehicleDataRefresh;
-
-  /// Signal ids of the own on-demand reads the bridge accepted and has not
-  /// answered yet: a result is told apart from discovery's read of the
-  /// same DID only by this set. A read stays in it until its result
-  /// arrives, however late, or the recording ends.
-  final Set<String> _ownOnDemandReads = {};
-
-  /// Signal ids of the on-demand reads handed to the bridge whose enqueue
-  /// call has not returned yet.
-  final Set<String> _onDemandEnqueueing = {};
-
-  /// Counts the recordings ended so far, so that an enqueue call answered
-  /// after its recording ended is recognised.
-  int _onDemandEpoch = 0;
+  late final VehicleDataReads _vehicleDataReads = VehicleDataReads(
+    bridge: _bridge,
+    store: _vehicleData,
+    interval: _vehicleDataInterval,
+    refreshTimeout: _vehicleDataRefreshTimeout,
+    readsAllowed: () => _vehicleDataReadsAllowed,
+    settings: () => _settings,
+    recordModules: _recordOnDemandModules,
+    forwardToDiscovery: (result) =>
+        _discoveryExecutor?.deliverOneShotResult(result),
+    notify: notifyListeners,
+  );
 
   /// Set while [stop] awaits the teardown, during which [phase] still
   /// reads [RecordingPhase.recording].
@@ -363,9 +341,7 @@ class RecordingController extends ChangeNotifier {
   /// Runs one tick of the vehicle data timer, if that timer exists, without
   /// waiting for it.
   @visibleForTesting
-  void vehicleDataTickForTesting() {
-    if (_vehicleDataTimer != null) _onVehicleDataTick();
-  }
+  void vehicleDataTickForTesting() => _vehicleDataReads.tickForTesting();
 
   /// The discovery engine currently serving a recording, if any -- tests
   /// use this to inspect scan progress/hits directly.
@@ -594,7 +570,7 @@ class RecordingController extends ChangeNotifier {
   void _setPhase(RecordingPhase phase, [String? detail]) {
     _phase = phase;
     _statusDetail = detail;
-    _syncVehicleDataReads();
+    _vehicleDataReads.sync();
     notifyListeners();
   }
 
@@ -1438,55 +1414,10 @@ class RecordingController extends ChangeNotifier {
       _holdBattery12vExchange(result);
       unawaited(_pollLiveState());
     } else if (onDemandSignals[result.signalId] case final signal?) {
-      _handleOnDemandResult(signal, result);
+      _vehicleDataReads.handleResult(signal, result);
     } else {
       _discoveryExecutor?.deliverOneShotResult(result);
     }
-  }
-
-  /// Holds what [result] (a reply to one of [onDemandSignals]) carries.
-  /// A result of this controller's own read ends there. Anything else is
-  /// discovery's read of the same DID and goes on to it as well:
-  /// results are matched by signal id alone, so when both sides have the
-  /// DID queued at once the first result to arrive counts as ours and the
-  /// second goes to discovery, each side getting one.
-  void _handleOnDemandResult(
-    OnDemandSignal signal,
-    ObdSignalExchangeMessage result,
-  ) {
-    final held = _holdOnDemandExchange(signal, result);
-    if (_ownOnDemandReads.remove(result.signalId)) {
-      _settleVehicleDataRefresh([result.signalId]);
-    } else {
-      _discoveryExecutor?.deliverOneShotResult(result);
-    }
-    if (held) notifyListeners();
-  }
-
-  /// Holds the sample [exchange] carries for [signal]; whether it held one.
-  bool _holdOnDemandExchange(
-    OnDemandSignal signal,
-    ObdSignalExchangeMessage exchange,
-  ) {
-    final raw = exchange.rawResponseText;
-    final receivedAtEpochMs = exchange.receivedAtEpochMs;
-    if (exchange.transport != ObdTransportStatusMessage.ok ||
-        raw == null ||
-        receivedAtEpochMs == null) {
-      return false;
-    }
-    final payload = decodePositivePayload(
-      signal.command,
-      raw,
-      signal.responseHeader,
-    );
-    if (payload == null) return false;
-    _vehicleData.hold(
-      exchange.signalId,
-      payload,
-      DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs),
-    );
-    return true;
   }
 
   /// Reports whether the vehicle data page is on screen, given as
@@ -1506,8 +1437,8 @@ class RecordingController extends ChangeNotifier {
   /// dropped.
   void setVehicleDataVisible(bool visible) {
     if (_disposed) return;
-    _vehicleDataVisible = visible;
-    _syncVehicleDataReads();
+    _vehicleDataReads.visible = visible;
+    _vehicleDataReads.sync();
   }
 
   /// Whether a refresh asked for through [refreshVehicleData] is under
@@ -1515,7 +1446,7 @@ class RecordingController extends ChangeNotifier {
   /// has [defaultVehicleDataRefreshTimeout] passed. The batches the timer
   /// of [setVehicleDataVisible] queues by itself never set it. Listeners
   /// are notified when this changes.
-  bool get vehicleDataRefreshPending => _vehicleDataRefresh != null;
+  bool get vehicleDataRefreshPending => _vehicleDataReads.refreshPending;
 
   /// Reads all of [onDemandSignals] now, as one batch of priority
   /// one-shots; a signal whose previous read has not been answered yet is
@@ -1529,20 +1460,7 @@ class RecordingController extends ChangeNotifier {
   /// bridge refuses (queue full, no recording, a platform exception) are
   /// just not waited for, and are tried again on the next tick of the
   /// timer of [setVehicleDataVisible], if that timer runs.
-  Future<void> refreshVehicleData() {
-    if (!_vehicleDataReadsAllowed) return Future.value();
-    if (_vehicleDataRefresh case final pending?) return pending.done.future;
-    final refresh = _VehicleDataRefresh({...onDemandSignals.keys});
-    refresh.timeout = Timer(
-      _vehicleDataRefreshTimeout,
-      () => _finishVehicleDataRefresh(refresh),
-    );
-    _vehicleDataRefresh = refresh;
-    _vehicleDataFullDue = true;
-    notifyListeners();
-    unawaited(_requestVehicleData());
-    return refresh.done.future;
-  }
+  Future<void> refreshVehicleData() => _vehicleDataReads.refresh();
 
   /// Whether on-demand reads may be queued: a disposed controller must
   /// arm no timer, and reads queued while [stop] tears the recording down
@@ -1550,135 +1468,13 @@ class RecordingController extends ChangeNotifier {
   bool get _vehicleDataReadsAllowed =>
       !_disposed && !_stopInFlight && _phase == RecordingPhase.recording;
 
-  void _syncVehicleDataReads() {
-    if (!_vehicleDataVisible || !_vehicleDataReadsAllowed) {
-      _stopVehicleDataTimer();
-      return;
-    }
-    if (_vehicleDataTimer != null) return;
-    _vehicleDataTicks = 0;
-    _vehicleDataFullDue = true;
-    _vehicleDataTimer = Timer.periodic(
-      _vehicleDataInterval,
-      (_) => _onVehicleDataTick(),
-    );
-    unawaited(_requestVehicleData());
-  }
-
-  void _stopVehicleDataTimer() {
-    _vehicleDataTimer?.cancel();
-    _vehicleDataTimer = null;
-  }
-
-  void _onVehicleDataTick() {
-    _vehicleDataTicks++;
-    if (_vehicleDataTicks >= vehicleDataFullEveryTicks) {
-      _vehicleDataFullDue = true;
-    }
-    unawaited(_requestVehicleData());
-  }
-
-  /// Queues one batch: every signal when a full batch is due, else the
-  /// fast ones, leaving out those whose own read is still outstanding, so
-  /// that at most one read per signal is ever queued. Queues nothing when
-  /// that leaves no signal. The reads count as own only once the bridge
-  /// has accepted them.
-  Future<void> _requestVehicleData() async {
-    if (!_vehicleDataReadsAllowed) return;
-    final full = _vehicleDataFullDue;
-    final signals = [
-      for (final signal in onDemandSignals.entries)
-        if ((full || signal.value.fast) &&
-            !_ownOnDemandReads.contains(signal.key) &&
-            !_onDemandEnqueueing.contains(signal.key))
-          signal,
-    ];
-    if (signals.isEmpty) return;
-    final signalIds = {for (final s in signals) s.key};
-    _onDemandEnqueueing.addAll(signalIds);
-    final epoch = _onDemandEpoch;
-    final moduleIds = {for (final s in signals) s.value.moduleId};
-    final modules = [for (final id in moduleIds) _onDemandModule(id)];
-    var accepted = false;
-    try {
-      accepted =
-          await _bridge.enqueueOneShot(modules, [
-            for (final MapEntry(key: signalId, value: signal) in signals)
-              ObdStepMessage(
-                signalId: signalId,
-                moduleId: signal.moduleId,
-                command: signal.command,
-                responseHeader: signal.responseHeader,
-                intervalMs: 0,
-                priority: true,
-              ),
-          ]) ==
-          ObdOneShotEnqueueResultMessage.accepted;
-    } catch (_) {
-      // Queue full, no link or no recording: nothing to wait for.
-    }
-    if (epoch != _onDemandEpoch) return;
-    _onDemandEnqueueing.removeAll(signalIds);
-    if (!accepted) {
-      _settleVehicleDataRefresh(signalIds);
-      return;
-    }
-    _ownOnDemandReads.addAll(signalIds);
-    if (full) {
-      _vehicleDataFullDue = false;
-      _vehicleDataTicks = 0;
-    }
-    _recordOnDemandModules(moduleIds);
-  }
-
-  /// Names [moduleIds] in the sidecar when it does not yet, so the batch's
+  /// Names [modules] in the sidecar when it does not yet, so the batch's
   /// one-shot rows can be mapped to their headers.
-  void _recordOnDemandModules(Set<String> moduleIds) {
+  void _recordOnDemandModules(List<ProbeModule> modules) {
     final path = markersFilePath;
     final recordedIds = _sidecarModuleIds;
     if (path == null || recordedIds == null) return;
-    _recordOneShotModules(path, recordedIds, [
-      for (final id in moduleIds)
-        ProbeModule(
-          id: id,
-          requestHeader: onDemandModuleHeaders[id]!.request,
-          responseHeader: onDemandModuleHeaders[id]!.response,
-          protocol: ObdProtocol.twentyNineBitCan.wireValue,
-        ),
-    ]);
-  }
-
-  /// Tells the pending manual refresh, if any, that it need not wait for
-  /// [signalIds] any longer, and ends it once it waits for none.
-  void _settleVehicleDataRefresh(Iterable<String> signalIds) {
-    final refresh = _vehicleDataRefresh;
-    if (refresh == null) return;
-    refresh.remaining.removeAll(signalIds);
-    if (refresh.remaining.isEmpty) _finishVehicleDataRefresh(refresh);
-  }
-
-  /// Ends [refresh], if it is still the pending one. The reads it waited
-  /// for stay own until their results arrive.
-  void _finishVehicleDataRefresh(_VehicleDataRefresh refresh) {
-    if (!identical(_vehicleDataRefresh, refresh)) return;
-    refresh.timeout?.cancel();
-    _vehicleDataRefresh = null;
-    refresh.done.complete();
-    notifyListeners();
-  }
-
-  ObdModuleMessage _onDemandModule(String moduleId) {
-    if (moduleId == bmsModuleId) return bmsModule(_settings);
-    final headers = onDemandModuleHeaders[moduleId]!;
-    return ObdModuleMessage(
-      moduleId: moduleId,
-      protocol: ObdProtocol.twentyNineBitCan.wireValue,
-      setup: buildModuleSetupCommands(
-        protocol: ObdProtocol.twentyNineBitCan,
-        requestHeader: headers.request,
-        responseHeader: headers.response,
-      ),
-    );
+    _recordOneShotModules(path, recordedIds, modules);
   }
 
   /// Remembers the tyre values [exchange] (a reply to one tyre DID) carries
@@ -2051,14 +1847,7 @@ class RecordingController extends ChangeNotifier {
       ObdEventsApi.setUp(null);
       _oneShotEventsAttached = false;
     }
-    _stopVehicleDataTimer();
-    if (_vehicleDataRefresh case final refresh?) {
-      _finishVehicleDataRefresh(refresh);
-    }
-    _vehicleDataFullDue = false;
-    _ownOnDemandReads.clear();
-    _onDemandEnqueueing.clear();
-    _onDemandEpoch++;
+    _vehicleDataReads.reset();
     _sidecarModuleIds = null;
     _tyreHeld.clear();
     _battery12vHeld = null;
