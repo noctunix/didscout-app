@@ -125,9 +125,13 @@ class _FakeNativeObdApi extends NativeObdApi {
   /// The signal ids of the latest [liveState] query.
   List<String>? lastLiveStateSignalIds;
 
+  /// The signal ids of every [liveState] query so far, oldest first.
+  final List<List<String>> liveStateQueries = [];
+
   @override
   Future<ObdLiveStateMessage> liveState(List<String> signalIds) async {
     lastLiveStateSignalIds = signalIds;
+    liveStateQueries.add(signalIds);
     await liveStateGate?.future;
     final result = liveStateResult;
     if (result == null) throw StateError('no liveState result set');
@@ -156,8 +160,11 @@ class _FakeNativeObdApi extends NativeObdApi {
   ObdOneShotEnqueueResultMessage enqueueResult =
       ObdOneShotEnqueueResultMessage.accepted;
 
+  int recordingStateCallCount = 0;
+
   @override
   Future<ObdRecordingStateMessage> recordingState() async {
+    recordingStateCallCount++;
     final result = recordingStateResult;
     if (result == null) throw StateError('no recordingState result set');
     return result;
@@ -2411,6 +2418,23 @@ void main() {
       receivedAtEpochMs: now.subtract(age).millisecondsSinceEpoch,
     );
 
+    int polls({required bool byTyreWatch}) => fakeNative.liveStateQueries
+        .where((ids) => (ids.length == 1) == byTyreWatch)
+        .length;
+
+    /// Waits until the tyre watch has polled three more times and after
+    /// that the tick has, too. A fixed delay does not do: when the isolate
+    /// stalls past it, the delay and the first poll fall due together and
+    /// the test resumes before that poll's awaits have run. A poll is
+    /// through once its timer's next one starts, so two whole watch polls
+    /// and then two whole ticks have passed when this returns.
+    Future<void> pollRounds() async {
+      final watched = polls(byTyreWatch: true);
+      await waitFor(() => polls(byTyreWatch: true) >= watched + 3);
+      final ticked = polls(byTyreWatch: false);
+      await waitFor(() => polls(byTyreWatch: false) >= ticked + 3);
+    }
+
     Future<void> startWithProbe(ObdSignalExchangeMessage exchange) async {
       fakeNative.liveStateResult = ObdLiveStateMessage(
         link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
@@ -2430,7 +2454,7 @@ void main() {
         ),
       );
       await controller.start();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pollRounds();
     }
 
     test('an answered probe queues the other three slots once, as priority '
@@ -2518,7 +2542,7 @@ void main() {
         timebaseId: 't1',
         exchanges: [probe('NO DATA')],
       );
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pollRounds();
 
       final values = tyreValues();
       expect(values[ReadingQuantity.tyrePressureFl], 2.45);
@@ -2539,7 +2563,7 @@ void main() {
         exchanges: [probe('NO DATA')],
       );
       clockNow = now.add(const Duration(minutes: 40));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pollRounds();
 
       final held =
           controller.liveInfo.tyreValues[ReadingQuantity.tyrePressureFl]!;
@@ -2777,9 +2801,10 @@ void main() {
       );
 
       await controller.start();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitFor(() => controller.phase == RecordingPhase.finished);
 
-      expect(controller.phase, RecordingPhase.finished);
+      // The start's own look for a running recording, then the first poll.
+      expect(fakeNative.recordingStateCallCount, 2);
       expect(controller.canStart, isTrue);
       expect(controller.canShare, isTrue);
       expect(controller.nativeStopBanner, isNotNull);
@@ -2816,18 +2841,20 @@ void main() {
       );
 
       await controller.start();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(controller.phase, RecordingPhase.finished);
+      await waitFor(() => controller.phase == RecordingPhase.finished);
 
       controller.addNote('typed after the fact');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-
-      final lines = await File(controller.markersFilePath!).readAsLines();
-      final noteLine = lines
-          .map(jsonDecode)
-          .whereType<Map<String, dynamic>>()
-          .firstWhere((m) => m['type'] == 'note');
-      expect(noteLine['recording_active'], isFalse);
+      Map<String, dynamic>? noteLine;
+      await waitFor(() {
+        noteLine = File(controller.markersFilePath!)
+            .readAsLinesSync()
+            .map(jsonDecode)
+            .whereType<Map<String, dynamic>>()
+            .where((m) => m['type'] == 'note')
+            .firstOrNull;
+        return noteLine != null;
+      });
+      expect(noteLine!['recording_active'], isFalse);
     });
 
     test(
@@ -2854,9 +2881,8 @@ void main() {
         );
 
         await controller.start();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await waitFor(() => controller.phase == RecordingPhase.finished);
 
-        expect(controller.phase, RecordingPhase.finished);
         expect(fakeNative.disconnectCallCount, 1);
       },
     );
