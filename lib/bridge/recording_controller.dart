@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show max, min;
 
 import 'package:flutter/foundation.dart';
 import 'package:obdbridge/obdbridge.dart';
@@ -16,7 +15,6 @@ import '../capture/readings.dart';
 import '../capture/vehicle_data.dart';
 import '../discovery/did_stability.dart';
 import '../discovery/discovery_engine.dart';
-import '../discovery/discovery_plan.dart';
 import '../discovery/discovery_state.dart';
 import '../discovery/discovery_state_store.dart';
 import '../discovery/discovery_ui_state.dart';
@@ -26,10 +24,8 @@ import '../discovery/probe.dart'
         ProbeModule,
         ProbeOverflow,
         ProbeResult,
-        ProbeStep,
         ProbeTimeout,
-        ReadExecutorRejection,
-        signalIdFor;
+        ReadExecutorRejection;
 import '../discovery/profile_export.dart';
 import '../discovery/scout_status.dart';
 import '../discovery/testplan_check.dart';
@@ -42,8 +38,10 @@ import '../settings/settings_repository.dart';
 import 'bridge_read_executor.dart';
 import 'connection_status.dart';
 import 'didscout_policy.dart';
+import 'src/recording_plan.dart';
 import 'src/recording_signals.dart';
-import 'vag_ppe_plan_data.dart';
+
+export 'src/recording_plan.dart' show quietModuleBackoffMs;
 
 /// Forwards obdbridge's one-shot result events to [_onResult]; registered
 /// exclusively while a recording is active, since nothing else in this app
@@ -98,20 +96,6 @@ const Duration _battery12vRequestTimeout = Duration(seconds: 15);
 /// A probe answer older than this no longer says the ECU is awake.
 const Duration _tyresProbeAwakeWindow = Duration(seconds: 10);
 
-/// Cap on the adapter's raw reply text per read. A full ISO 15765-2
-/// payload of 4095 bytes is one first frame (6 data bytes) plus 585
-/// consecutive frames; with `ATH1 ATS0` each printed line is at most 8
-/// header digits and 16 frame digits plus CR = 25 characters, so 586 lines
-/// stay below 15 kB. 24 KiB leaves room for a stray LF and spaces.
-const int _maxResponseBytes = 24 * 1024;
-
-/// How often [bmsModuleId]'s DID `06C8` is read -- a fixed step for
-/// curve-fitting while charging, not decoded for a live tile.
-const int _bmsExtraDidIntervalMs = 30000;
-
-/// [bmsModuleId] DIDs read as fixed steps every [_bmsExtraDidIntervalMs].
-const List<String> _bmsExtraDids = ['06C8'];
-
 /// A manual refresh of the vehicle data awaiting its results.
 class _VehicleDataRefresh {
   _VehicleDataRefresh(this.remaining);
@@ -122,171 +106,6 @@ class _VehicleDataRefresh {
   final Completer<void> done = Completer<void>();
   Timer? timeout;
 }
-
-const List<String> _adapterInitCommands = [
-  'ATZ',
-  'ATE0',
-  'ATL0',
-  'ATS0',
-  'ATH1',
-];
-
-/// The response timeout the plan sets when
-/// [AppSettings.adapterResponseTimeoutMs] is unset: 0x19 x 4 ms = 100 ms,
-/// what a NO DATA took with the OBDLink CX's own default. obdbridge restores
-/// the init's timing after `_tyresTiming`, and without an `ATST` in init it
-/// restores the ELM327 default `ATST32`, which made every NO DATA and every
-/// reply of unknown length wait about 100 ms longer.
-const String _defaultAdapterResponseTimeout = 'ATST19';
-
-/// [_adapterInitCommands] plus the `ATST` command for
-/// [AppSettings.adapterResponseTimeoutMs], else
-/// [_defaultAdapterResponseTimeout] -- used for both the plan's `init` and
-/// `resync` sequences.
-List<String> _adapterSequence(AppSettings settings) => [
-  ..._adapterInitCommands,
-  settings.adapterResponseTimeoutCommand ?? _defaultAdapterResponseTimeout,
-];
-
-/// The generator's own default survey interval in `vag_ppe_plan_data.dart`
-/// (the interval most of that file's exploratory DIDs carry) — the only
-/// value [AppSettings.surveyIntervalMs] is allowed to override; DIDs
-/// generated with a different (watch/once) interval are left alone.
-const int _generatedSurveyIntervalMs = 180000;
-
-/// Floor of one recurring read's cost: about one physical read over a BLE
-/// adapter on 11-bit or 29-bit CAN, measured.
-const int _minReadCostMs = 150;
-
-/// Share of the read time, in percent, the survey reads may take at most:
-/// the rest stays with the fixed steps and with discovery, whose one-shot
-/// reads only run in the poller's idle time.
-const int _maxSurveyReadPercent = 40;
-
-/// One planned ReadDataByIdentifier request carrying several of
-/// [bmsModuleId]'s fixed DIDs, which replaces their single-DID steps.
-class _GroupedRead {
-  const _GroupedRead({required this.intervalMs, required this.members});
-
-  final int intervalMs;
-
-  /// The DIDs requested, in request order, with the signal id each one has
-  /// as a single-DID step.
-  final List<({String did, String signalId})> members;
-
-  String get command => '22${members.map((member) => member.did).join()}';
-
-  String get signalId => signalIdFor(bmsModuleId, command);
-
-  String get responseHeader => bmsResponseHeader;
-}
-
-/// Whether discovery has calibrated [bmsModuleId]'s ECU for grouped reads.
-/// Discovery keys it by module id; an entry stored under another id is
-/// found by its request header.
-bool _bmsSupportsGroupedReads(DiscoveryState discoveryState) {
-  final ecu =
-      discoveryState.ecus[bmsModuleId] ??
-      discoveryState.ecus.values
-          .where((ecu) => ecu.requestHeader == bmsRequestHeader)
-          .firstOrNull;
-  return ecu?.multiDid == MultiDidSupport.supported;
-}
-
-/// The grouped reads [bmsModuleId]'s fixed steps are planned as, empty
-/// unless [AppSettings.groupBmsReads] is on and [discoveryState] has the
-/// ECU calibrated as [MultiDidSupport.supported].
-///
-/// The steps of one interval, taken in plan order -- [liveSignalSpecs]
-/// first, then [_bmsExtraDids] -- are chunked into requests of
-/// [maxDidsPerGroupedRead]; only DIDs with a known reply length qualify,
-/// and a chunk of one stays a single-DID step. Plan order puts the state of
-/// charge and battery temperature DIDs (`1E10`, `0319`, `0340`) into the
-/// first request and the charging DIDs (`06C7`, `0588`, `06C8`) into the
-/// second, so a request that fails for the less central values cannot take
-/// the core signals with it.
-List<_GroupedRead> _bmsGroupedReads(
-  AppSettings settings,
-  DiscoveryState discoveryState,
-) {
-  if (!settings.groupBmsReads || !_bmsSupportsGroupedReads(discoveryState)) {
-    return const [];
-  }
-  final byInterval = <int, List<({String did, String signalId})>>{};
-  void add(int intervalMs, String signalId, String command) {
-    final did = command.substring(2).toUpperCase();
-    if (bmsReplyLengths.containsKey(did)) {
-      (byInterval[intervalMs] ??= []).add((did: did, signalId: signalId));
-    }
-  }
-
-  for (final MapEntry(key: signalId, value: spec) in liveSignalSpecs.entries) {
-    if (spec.moduleId == bmsModuleId) {
-      add(spec.plannedIntervalMs(settings), signalId, spec.command);
-    }
-  }
-  for (final did in _bmsExtraDids) {
-    add(_bmsExtraDidIntervalMs, signalIdFor(bmsModuleId, '22$did'), '22$did');
-  }
-  return [
-    for (final MapEntry(key: intervalMs, value: members) in byInterval.entries)
-      for (var i = 0; i < members.length; i += maxDidsPerGroupedRead)
-        if (members.length - i > 1)
-          _GroupedRead(
-            intervalMs: intervalMs,
-            members: members.sublist(
-              i,
-              min(i + maxDidsPerGroupedRead, members.length),
-            ),
-          ),
-  ];
-}
-
-/// A recurring DID read planned on top of the fixed steps, before the
-/// survey interval is settled.
-class _RecurringRead {
-  const _RecurringRead({
-    required this.signalId,
-    required this.moduleId,
-    required this.command,
-    required this.responseHeader,
-    this.ownIntervalMs,
-    this.stable = false,
-  });
-
-  final String signalId;
-  final String moduleId;
-  final String command;
-  final String responseHeader;
-
-  /// The read's own interval, or null when it follows the survey interval.
-  final int? ownIntervalMs;
-
-  /// Whether the read follows the survey interval, but never more often
-  /// than every [stableDidIntervalMs].
-  final bool stable;
-
-  bool get atSurveyInterval => ownIntervalMs == null && !stable;
-
-  ObdStepMessage step(int surveyIntervalMs) => ObdStepMessage(
-    signalId: signalId,
-    moduleId: moduleId,
-    command: command,
-    responseHeader: responseHeader,
-    intervalMs:
-        ownIntervalMs ??
-        (stable
-            ? max(surveyIntervalMs, stableDidIntervalMs)
-            : surveyIntervalMs),
-  );
-}
-
-/// How long the native poller holds back a module whose planned reads keep
-/// answering NO DATA before probing it again (see
-/// `ObdLimitsMessage.quietModuleBackoffMs`; the tyre module is exempt, as it
-/// answers NO DATA between short data windows) -- shorter than the survey
-/// interval, so a module that wakes up loses at most one survey round.
-const int quietModuleBackoffMs = 120000;
 
 /// [RecordingController]'s state machine. UI code decides what to show and
 /// which buttons to enable purely from [RecordingController.phase] (plus
@@ -400,7 +219,7 @@ class RecordingController extends ChangeNotifier {
   /// The grouped reads the running recording's plan carries, by signal id;
   /// fixed when the plan is built, so a settings change mid-recording does
   /// not change how the replies are read.
-  Map<String, _GroupedRead> _plannedGroupedReads = const {};
+  Map<String, GroupedRead> _plannedGroupedReads = const {};
 
   /// The last sample of every live signal read during this recording,
   /// however old, with the planned intervals that tell when a sample went
@@ -968,13 +787,13 @@ class RecordingController extends ChangeNotifier {
       ExperimentCaptureStage.undone => ExperimentStep.undone,
     });
     final executor = _discoveryExecutor!;
-    final (modules, steps) = _probeBatch(_experimentReads);
+    final (modules, steps) = probeBatch(_experimentReads);
     final capture = _ExperimentCapture(
       experiment: experiment,
       stage: stage,
       pending: {
         for (final read in _experimentReads)
-          _readSignalId(read): (header: read.requestHeader, did: read.did),
+          readSignalId(read): (header: read.requestHeader, did: read.did),
       },
       deadline: _now().add(
         defaultBatchDeadlineBase +
@@ -1001,7 +820,7 @@ class RecordingController extends ChangeNotifier {
   /// experiment asks for never counts as a value moving on its own.
   void _forgetFocusPayloads(List<EcuDidRead> reads) {
     for (final read in reads) {
-      _focusPayloadHashes.remove(_readSignalId(read));
+      _focusPayloadHashes.remove(readSignalId(read));
     }
   }
 
@@ -1117,7 +936,7 @@ class RecordingController extends ChangeNotifier {
           ),
           movingOnTheirOwn: {
             for (final read in _experimentReads)
-              if (_focusMovedAt.containsKey(_readSignalId(read)))
+              if (_focusMovedAt.containsKey(readSignalId(read)))
                 (header: read.requestHeader, did: read.did),
           },
         );
@@ -1431,8 +1250,8 @@ class RecordingController extends ChangeNotifier {
       }
 
       _setPhase(RecordingPhase.startingRecording);
-      final groupedReads = _bmsGroupedReads(_settings, discoveryState);
-      final plan = _buildPlan(_settings, discoveryState, groupedReads);
+      final groupedReads = bmsGroupedReads(_settings, discoveryState);
+      final plan = buildRecordingPlan(_settings, discoveryState, groupedReads);
       final started = await _bridge.startRecording(
         ObdStartRecordingRequest(
           sessionId: sessionId,
@@ -1461,7 +1280,7 @@ class RecordingController extends ChangeNotifier {
       // the first marker.
       final appVersion = await _loadAppVersion();
       await File('$bufferFilePath.markers.jsonl').writeAsString(
-        '${jsonEncode(_planSidecarLine(plan, appVersion: appVersion))}\n',
+        '${jsonEncode(planSidecarLine(plan, appVersion: appVersion))}\n',
       );
       // [markers] outlives a recording; only what no earlier sidecar has
       // received yet belongs in this one.
@@ -2050,7 +1869,7 @@ class RecordingController extends ChangeNotifier {
 
   /// Queues the next [maxPhaseFocusReads] of the current phase's
   /// [phaseFocusReads], continuing where the previous sample left off
-  /// ([_probeBatch]). Skipped while the previous sample's reads are
+  /// ([probeBatch]). Skipped while the previous sample's reads are
   /// unanswered, up to the deadline a discovery batch that size would get,
   /// and while [AppSettings.keepSamplingFoundDids] is off; a rejected
   /// batch is simply left to the next sample. The target ECUs of an
@@ -2080,14 +1899,14 @@ class RecordingController extends ChangeNotifier {
     final next = nextFocusSample(
       reads,
       isMover: (read) {
-        final movedAt = _focusMovedAt[_readSignalId(read)];
+        final movedAt = _focusMovedAt[readSignalId(read)];
         return movedAt != null && now.difference(movedAt) < focusMoverWindow;
       },
       moverCursor: _focusMoverCursor,
       restCursor: _focusRestCursor,
     );
     if (next.sample.isEmpty) return;
-    final (modules, steps) = _probeBatch(next.sample);
+    final (modules, steps) = probeBatch(next.sample);
     _focusPending.addAll(steps.map((step) => step.signalId));
     _focusDeadline = now.add(
       defaultBatchDeadlineBase +
@@ -2101,32 +1920,6 @@ class RecordingController extends ChangeNotifier {
       if (identical(_discoveryExecutor, executor)) _focusPending.clear();
     }
   }
-
-  /// The one-shot modules and steps for [reads], under the signal ids the
-  /// plan's survey steps use for the same DIDs -- the reads add samples to
-  /// the same signals.
-  static (List<ProbeModule>, List<ProbeStep>) _probeBatch(
-    List<EcuDidRead> reads,
-  ) {
-    final modules = <String, ProbeModule>{};
-    final steps = <ProbeStep>[];
-    for (final read in reads) {
-      final moduleId = _effectiveModuleId(read.ecuId);
-      modules[moduleId] ??= ProbeModule(
-        id: moduleId,
-        requestHeader: read.requestHeader,
-        responseHeader: read.responseHeader,
-        protocol: read.protocol,
-      );
-      steps.add(
-        ProbeStep(signalId: _readSignalId(read), command: '22${read.did}'),
-      );
-    }
-    return (modules.values.toList(), steps);
-  }
-
-  static String _readSignalId(EcuDidRead read) =>
-      signalIdFor(_effectiveModuleId(read.ecuId), '22${read.did}');
 
   /// Appends a `{"type":"modules",…}` line to the sidecar at [sidecarPath]
   /// for every module in [modules] that has a known responder and is not
@@ -2312,15 +2105,9 @@ class RecordingController extends ChangeNotifier {
   /// state exchanges carry, for [_pollConnectionStatus].
   Future<void> _pollLiveState() async {
     try {
-      final groupedMemberIds = {
-        for (final read in _plannedGroupedReads.values)
-          for (final member in read.members) member.signalId,
-      };
-      final state = await _bridge.liveState([
-        for (final signalId in liveSignalSpecs.keys)
-          if (!groupedMemberIds.contains(signalId)) signalId,
-        ..._plannedGroupedReads.keys,
-      ]);
+      final state = await _bridge.liveState(
+        liveStateSignalIds(_plannedGroupedReads),
+      );
       // A poll in flight when ticking stopped must not refill what ending
       // the recording just cleared.
       if (_tickTimer == null) return;
@@ -2521,121 +2308,6 @@ class RecordingController extends ChangeNotifier {
     return strongest;
   }
 
-  /// Module id used for a profile module in this plan: the gateway shares the
-  /// base plan's `module6` (same headers), every other module keeps its
-  /// profile id.
-  static String _planModuleId(VagPpeModuleSpec spec) =>
-      spec.request == module6RequestHeader ? 'module6' : spec.id;
-
-  static ObdProtocol _protocolOf(VagPpeModuleSpec spec) => spec.protocol == '7'
-      ? ObdProtocol.twentyNineBitCan
-      : ObdProtocol.elevenBitCan;
-
-  /// Modules for every vehicle module known from the vag-ppe profile.
-  static List<ObdModuleMessage> _knownDidModules() => [
-    for (final spec in vagPpeModules)
-      ObdModuleMessage(
-        moduleId: _planModuleId(spec),
-        protocol: _protocolOf(spec).wireValue,
-        setup: buildModuleSetupCommands(
-          protocol: _protocolOf(spec),
-          requestHeader: spec.request,
-          responseHeader: spec.response,
-        ),
-      ),
-  ];
-
-  /// One read per DID known to answer on this vehicle platform. DIDs
-  /// generated with the survey default ([_generatedSurveyIntervalMs])
-  /// follow the survey interval instead; every other (watch/once) DID
-  /// keeps its generated interval unchanged.
-  static List<_RecurringRead> _knownDidReads() => [
-    for (final spec in vagPpeModules)
-      for (final did in spec.dids)
-        _RecurringRead(
-          signalId: '${_planModuleId(spec)}_22${did.did.toLowerCase()}',
-          moduleId: _planModuleId(spec),
-          command: '22${did.did}',
-          responseHeader: spec.response,
-          ownIntervalMs: did.intervalMs == _generatedSurveyIntervalMs
-              ? null
-              : did.intervalMs,
-        ),
-  ];
-
-  /// The effective plan module id for a [DiscoveredEcuPlan] found by
-  /// discovery: a vag-ppe-seeded ECU (see
-  /// `DiscoveryEngine._seedVagPpeEcus`, which keys the engine's own state by
-  /// the vag-ppe module's id) maps onto that module's own [_planModuleId]
-  /// (so a `gateway` hit lands on the already-planned `module6`, not a
-  /// second module addressing the same header); any other, genuinely new
-  /// ECU keeps its own id.
-  static String _effectiveModuleId(String discoveredModuleId) {
-    for (final spec in vagPpeModules) {
-      if (spec.id == discoveredModuleId) return _planModuleId(spec);
-    }
-    return discoveredModuleId;
-  }
-
-  /// Modules for every [DiscoveredEcuPlan] not already covered by
-  /// [existingModuleIds] (the base plan plus [_knownDidModules]).
-  static List<ObdModuleMessage> _discoveredModules(
-    List<DiscoveredEcuPlan> additions,
-    Set<String> existingModuleIds,
-  ) {
-    final seen = <String>{};
-    return [
-      for (final addition in additions)
-        if (seen.add(_effectiveModuleId(addition.moduleId)) &&
-            !existingModuleIds.contains(_effectiveModuleId(addition.moduleId)))
-          ObdModuleMessage(
-            moduleId: _effectiveModuleId(addition.moduleId),
-            protocol: addition.protocol,
-            setup: buildModuleSetupCommands(
-              protocol: ObdProtocol.fromWireValue(addition.protocol)!,
-              requestHeader: addition.requestHeader,
-              responseHeader: addition.responseHeader,
-            ),
-          ),
-    ];
-  }
-
-  /// One read per discovered DID, at the survey interval or, for a DID
-  /// that has kept one value ([DiscoveredEcuPlan.stableDids]), at
-  /// [stableDidIntervalMs] if that is longer -- empty whenever
-  /// [AppSettings.keepSamplingFoundDids] is off.
-  static List<_RecurringRead> _discoveredReads(
-    List<DiscoveredEcuPlan> additions,
-    AppSettings settings,
-  ) => [
-    if (settings.keepSamplingFoundDids)
-      for (final addition in additions)
-        for (final did in addition.dids)
-          _RecurringRead(
-            signalId: signalIdFor(
-              _effectiveModuleId(addition.moduleId),
-              '22$did',
-            ),
-            moduleId: _effectiveModuleId(addition.moduleId),
-            command: '22$did',
-            responseHeader: addition.responseHeader,
-            stable: addition.stableDids.contains(did),
-          ),
-  ];
-
-  /// [AppSettings.surveyIntervalMs], stretched where needed so that
-  /// [surveyReads] reads at that interval take at most
-  /// [_maxSurveyReadPercent] of the read time.
-  static int _surveyIntervalMs(AppSettings settings, int surveyReads) {
-    final readCostMs = max(
-      _minReadCostMs,
-      1000 ~/ max(settings.maxReadsPerSecond, 1),
-    );
-    final budgetedMs = (surveyReads * readCostMs * 100 / _maxSurveyReadPercent)
-        .ceil();
-    return max(settings.surveyIntervalMs, budgetedMs);
-  }
-
   @visibleForTesting
   static ObdPlanMessage buildPlanForTesting({
     AppSettings? settings,
@@ -2643,218 +2315,11 @@ class RecordingController extends ChangeNotifier {
   }) {
     final plannedSettings = settings ?? const AppSettings.defaultValues();
     final state = discoveryState ?? DiscoveryState();
-    return _buildPlan(
+    return buildRecordingPlan(
       plannedSettings,
       state,
-      _bmsGroupedReads(plannedSettings, state),
+      bmsGroupedReads(plannedSettings, state),
     );
-  }
-
-  static ObdPlanMessage _buildPlan(
-    AppSettings settings,
-    DiscoveryState discoveryState,
-    List<_GroupedRead> groupedReads,
-  ) {
-    final module7 = ObdModuleMessage(
-      moduleId: 'module7',
-      protocol: ObdProtocol.twentyNineBitCan.wireValue,
-      setup: buildModuleSetupCommands(
-        protocol: ObdProtocol.twentyNineBitCan,
-        requestHeader: module7RequestHeader,
-        responseHeader: module7ResponseHeader,
-      ),
-    );
-    final module8 = ObdModuleMessage(
-      moduleId: 'module8',
-      protocol: ObdProtocol.twentyNineBitCan.wireValue,
-      setup: buildModuleSetupCommands(
-        protocol: ObdProtocol.twentyNineBitCan,
-        requestHeader: module8RequestHeader,
-        responseHeader: module8ResponseHeader,
-      ),
-    );
-    final module6 = ObdModuleMessage(
-      moduleId: 'module6',
-      protocol: ObdProtocol.elevenBitCan.wireValue,
-      setup: buildModuleSetupCommands(
-        protocol: ObdProtocol.elevenBitCan,
-        requestHeader: module6RequestHeader,
-        responseHeader: module6ResponseHeader,
-      ),
-    );
-
-    final bms = bmsModule(settings);
-
-    final tyres = tyresModule();
-    final recordKnown =
-        settings.recordingMode == RecordingMode.scoutAndRecordKnown;
-    final fixedModules = [module7, module8, module6, bms, tyres];
-    final fixedModuleIds = {for (final module in fixedModules) module.moduleId};
-    final knownModules = [
-      ...fixedModules,
-      // Profile modules already planned above are not added twice.
-      if (recordKnown)
-        for (final module in _knownDidModules())
-          if (!fixedModuleIds.contains(module.moduleId)) module,
-    ];
-    final discoveredAdditions = discoveredPlanAdditions(discoveryState);
-    final discoveredModules = _discoveredModules(discoveredAdditions, {
-      for (final module in knownModules) module.moduleId,
-    });
-
-    final adapterSequence = _adapterSequence(settings);
-
-    final groupedSignalIds = {
-      for (final read in groupedReads)
-        for (final member in read.members) member.signalId,
-    };
-    final fixedSteps = [
-      for (final MapEntry(key: signalId, value: spec)
-          in liveSignalSpecs.entries)
-        if (!groupedSignalIds.contains(signalId))
-          ObdStepMessage(
-            signalId: signalId,
-            moduleId: spec.moduleId,
-            command: spec.command,
-            responseHeader: spec.responseHeader,
-            intervalMs: spec.plannedIntervalMs(settings),
-            priority: true,
-          ),
-      for (final did in _bmsExtraDids)
-        if (!groupedSignalIds.contains(signalIdFor(bmsModuleId, '22$did')))
-          ObdStepMessage(
-            signalId: signalIdFor(bmsModuleId, '22$did'),
-            moduleId: bmsModuleId,
-            command: '22$did',
-            responseHeader: bmsResponseHeader,
-            intervalMs: _bmsExtraDidIntervalMs,
-            priority: true,
-          ),
-      for (final read in groupedReads)
-        ObdStepMessage(
-          signalId: read.signalId,
-          moduleId: bmsModuleId,
-          command: read.command,
-          responseHeader: read.responseHeader,
-          intervalMs: read.intervalMs,
-          priority: true,
-        ),
-      if (recordKnown) ...[
-        ObdStepMessage(
-          signalId: 'module7_22f449',
-          moduleId: 'module7',
-          command: '22F449',
-          responseHeader: module7ResponseHeader,
-          intervalMs: 5000,
-          priority: true,
-        ),
-        ObdStepMessage(
-          signalId: 'module7_22f442',
-          moduleId: 'module7',
-          command: '22F442',
-          responseHeader: module7ResponseHeader,
-          intervalMs: 60000,
-          priority: true,
-        ),
-      ],
-    ];
-    // A grouped DID is still a fixed one: a profile or discovered read of
-    // it must not be planned singly on top of the group.
-    final fixedSignalIds = {
-      for (final step in fixedSteps) step.signalId,
-      ...groupedSignalIds,
-    };
-    final knownReads = [
-      // A profile DID that is also a fixed step keeps the fixed interval.
-      if (recordKnown)
-        for (final read in _knownDidReads())
-          if (!fixedSignalIds.contains(read.signalId)) read,
-    ];
-    final knownSignalIds = {
-      ...fixedSignalIds,
-      for (final read in knownReads) read.signalId,
-    };
-    final recurringReads = [
-      ...knownReads,
-      // A gateway scan hit on a fixed module6 DID maps onto that step's
-      // own signal id.
-      for (final read in _discoveredReads(discoveredAdditions, settings))
-        if (!knownSignalIds.contains(read.signalId)) read,
-    ];
-    final surveyIntervalMs = _surveyIntervalMs(
-      settings,
-      recurringReads.where((read) => read.atSurveyInterval).length,
-    );
-
-    return ObdPlanMessage(
-      planId: 'didscout-fixed-plan',
-      planVersion: 1,
-      formatVersion: 1,
-      init: adapterSequence,
-      resync: adapterSequence,
-      modules: [...knownModules, ...discoveredModules],
-      steps: [
-        ...fixedSteps,
-        for (final read in recurringReads) read.step(surveyIntervalMs),
-      ],
-      limits: ObdLimitsMessage(
-        maxResponseBytes: _maxResponseBytes,
-        adapterStepDeadlineMs: settings.readTimeoutMs,
-        vehicleReadDeadlineMs: settings.readTimeoutMs,
-        maxReadsPerSecond: settings.maxReadsPerSecond,
-        maxConsecutiveTimeouts: 3,
-        // A burst of read failures resyncs the adapter and keeps scouting
-        // instead of ending a long session.
-        onConsecutiveFailures:
-            ObdConsecutiveFailuresPolicyMessage.resyncAndContinue,
-        idleVehicleStopAfterMs: settings.idleVehicleStopAfterMs,
-        quietModuleBackoffMs: quietModuleBackoffMs,
-        reconnectBackoffMinMs: settings.reconnectBackoffMinMs,
-        reconnectBackoffMaxMs: settings.reconnectBackoffMaxMs,
-        maxReconnectAttemptsPerGap: settings.maxReconnectAttemptsPerGap,
-        // 0 disables the cap entirely (see `ObdLimitsMessage.maxRecordingMs`)
-        // — already well past the 72h floor a long session needs.
-        maxRecordingMs: 0,
-        maxBufferBytes: 200 * 1024 * 1024,
-      ),
-    );
-  }
-
-  /// The marker sidecar's first line (`{"type":"plan",…}`), built from
-  /// [plan] exactly as sent to native rather than from this class's own
-  /// header constants — so the sidecar always reflects what actually went
-  /// out, even if a future plan version diverges from them.
-  ///
-  /// [appVersion] identifies the app build that produced the recording.
-  static Map<String, dynamic> _planSidecarLine(
-    ObdPlanMessage plan, {
-    required String appVersion,
-  }) => {
-    'type': 'plan',
-    'app_version': appVersion,
-    'obdbridge_version': obdbridgeVersion,
-    'planId': plan.planId,
-    'planVersion': plan.planVersion,
-    'at': DateTime.now().toUtc().toIso8601String(),
-    'modules': [
-      for (final module in plan.modules)
-        {
-          'id': module.moduleId,
-          'request': _setupHeader(module.setup, 'ATSH'),
-          'response': _setupHeader(module.setup, 'ATCRA'),
-          'protocol': module.protocol.toString(),
-        },
-    ],
-  };
-
-  /// Reads the request/response header a module's compiled `setup` sequence
-  /// carries, by its `ATSH`/`ATCRA` command — the single source of truth
-  /// [buildModuleSetupCommands] itself compiled it from.
-  static String _setupHeader(List<String> setup, String prefix) {
-    for (final command in setup) {
-      if (command.startsWith(prefix)) return command.substring(prefix.length);
-    }
-    throw StateError('module setup has no $prefix command');
   }
 
   static Future<Directory> _defaultRecordingsDirectory() async {
