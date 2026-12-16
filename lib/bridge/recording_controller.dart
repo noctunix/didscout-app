@@ -12,6 +12,7 @@ import 'package:uuid/uuid.dart';
 import '../capture/fault_memory.dart';
 import '../capture/isotp.dart';
 import '../capture/readings.dart';
+import '../capture/vehicle_data.dart';
 import '../discovery/did_stability.dart';
 import '../discovery/discovery_engine.dart';
 import '../discovery/discovery_plan.dart';
@@ -109,7 +110,7 @@ const String _bmsResponseHeader = '17FE007B';
 /// state of charge) is read: fresh enough for its live tile, still a
 /// negligible load.
 const int _battery12vIntervalMs = 60000;
-const String _battery12vSignalId = 'module6_222af7';
+const String _battery12vSignalId = VehicleSignalIds.battery12v;
 const String _battery12vCommand = '222AF7';
 
 /// How long an on-demand 12 V read ([RecordingController.readBattery12vNow])
@@ -139,7 +140,7 @@ const int _tyresProbeIntervalMs = 120000;
 /// ones right after it. obdbridge restores the init timing for the next
 /// module.
 const List<String> _tyresTiming = ['ATAT0', 'ATST7D'];
-const String _tyresProbeSignalId = 'tyres_2218a0';
+const String _tyresProbeSignalId = VehicleSignalIds.tyreProbe;
 const String _tyresProbeCommand = '2218A0';
 
 /// The other sensor slots' reads queued once the probe answered, by signal
@@ -180,11 +181,6 @@ const int _bmsExtraDidIntervalMs = 30000;
 /// [_bmsModuleId] DIDs read as fixed steps every [_bmsExtraDidIntervalMs].
 const List<String> _bmsExtraDids = ['06C8'];
 
-/// A live value counts for this many of its step's planned intervals after
-/// it was received, the same rule as [AppSettings.speedFreshnessWindow]:
-/// one missed or slow read is tolerated, a stalled one is not shown.
-const double _liveFreshnessIntervals = 2.5;
-
 /// A fixed plan step whose answer is also decoded live, keyed by its own
 /// [ObdStepMessage.signalId] — used to plan it and to decode
 /// [ObdBridge.liveState]'s cached attempts back into a [LiveVehicleInfo]
@@ -208,7 +204,7 @@ class _LiveSignalSpec {
       intervalMs ?? settings.speedPollIntervalMs;
 
   Duration freshnessWindow(AppSettings settings) => Duration(
-    milliseconds: (plannedIntervalMs(settings) * _liveFreshnessIntervals)
+    milliseconds: (plannedIntervalMs(settings) * liveFreshnessIntervals)
         .round(),
   );
 }
@@ -218,56 +214,57 @@ class _LiveSignalSpec {
 /// outside temperature, battery temperature, charging power and the
 /// predicted maximum charging power because they are what readings typed
 /// off the vehicle's displays are checked against; the 12 V battery for
-/// its own tile.
+/// its own tile; the battery management's charge counters, energy,
+/// voltages and temperatures for the vehicle data page.
 const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
-  'module7_22f40d': _LiveSignalSpec(
+  VehicleSignalIds.speed: _LiveSignalSpec(
     'module7',
     '22F40D',
     _module7ResponseHeader,
   ),
-  'module6_222ab8': _LiveSignalSpec(
+  VehicleSignalIds.gatewayEnergy: _LiveSignalSpec(
     'module6',
     '222AB8',
     _module6ResponseHeader,
     15000,
   ),
-  'module6_222ab6': _LiveSignalSpec(
+  VehicleSignalIds.range: _LiveSignalSpec(
     'module6',
     '222AB6',
     _module6ResponseHeader,
     60000,
   ),
-  'module8_22f4a6': _LiveSignalSpec(
+  VehicleSignalIds.odometer: _LiveSignalSpec(
     'module8',
     '22F4A6',
     _module8ResponseHeader,
     60000,
   ),
-  'module7_22f446': _LiveSignalSpec(
+  VehicleSignalIds.outsideTemp: _LiveSignalSpec(
     'module7',
     '22F446',
     _module7ResponseHeader,
     60000,
   ),
-  'module6_220311': _LiveSignalSpec(
+  VehicleSignalIds.chargePower: _LiveSignalSpec(
     'module6',
     '220311',
     _module6ResponseHeader,
     10000,
   ),
-  'vag29-7B_221e10': _LiveSignalSpec(
+  VehicleSignalIds.batteryTemp: _LiveSignalSpec(
     _bmsModuleId,
     '221E10',
     _bmsResponseHeader,
     30000,
   ),
-  'vag29-7B_220319': _LiveSignalSpec(
+  VehicleSignalIds.soc0319: _LiveSignalSpec(
     _bmsModuleId,
     '220319',
     _bmsResponseHeader,
     30000,
   ),
-  'vag29-7B_220340': _LiveSignalSpec(
+  VehicleSignalIds.soc0340: _LiveSignalSpec(
     _bmsModuleId,
     '220340',
     _bmsResponseHeader,
@@ -279,7 +276,7 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
     _tyresResponseHeader,
     _tyresProbeIntervalMs,
   ),
-  'vag29-7B_2206c7': _LiveSignalSpec(
+  VehicleSignalIds.chargePowerMaxRaw: _LiveSignalSpec(
     _bmsModuleId,
     '2206C7',
     _bmsResponseHeader,
@@ -290,6 +287,102 @@ const Map<String, _LiveSignalSpec> _liveSignalSpecs = {
     _battery12vCommand,
     _module6ResponseHeader,
     _battery12vIntervalMs,
+  ),
+  VehicleSignalIds.netCharge: _LiveSignalSpec(
+    _bmsModuleId,
+    '220588',
+    _bmsResponseHeader,
+    10000,
+  ),
+  VehicleSignalIds.chargeOut: _LiveSignalSpec(
+    _bmsModuleId,
+    '220586',
+    _bmsResponseHeader,
+    10000,
+  ),
+  VehicleSignalIds.chargeIn: _LiveSignalSpec(
+    _bmsModuleId,
+    '220587',
+    _bmsResponseHeader,
+    10000,
+  ),
+  VehicleSignalIds.energy: _LiveSignalSpec(
+    _bmsModuleId,
+    '22271A',
+    _bmsResponseHeader,
+    10000,
+  ),
+  VehicleSignalIds.packVoltages: _LiveSignalSpec(
+    _bmsModuleId,
+    '222710',
+    _bmsResponseHeader,
+    30000,
+  ),
+  VehicleSignalIds.usableCapacity: _LiveSignalSpec(
+    _bmsModuleId,
+    '22271B',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.internalSoc: _LiveSignalSpec(
+    _bmsModuleId,
+    '22271D',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.moduleVoltages: _LiveSignalSpec(
+    _bmsModuleId,
+    '222711',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.tempPairA: _LiveSignalSpec(
+    _bmsModuleId,
+    '222705',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.tempPairB: _LiveSignalSpec(
+    _bmsModuleId,
+    '222713',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.moduleTempMax: _LiveSignalSpec(
+    _bmsModuleId,
+    '221E0E',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.moduleTempMin: _LiveSignalSpec(
+    _bmsModuleId,
+    '221E0F',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.cellVoltageMax: _LiveSignalSpec(
+    _bmsModuleId,
+    '221E33',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.cellVoltageMin: _LiveSignalSpec(
+    _bmsModuleId,
+    '221E34',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.cellSocMax: _LiveSignalSpec(
+    _bmsModuleId,
+    '221E2C',
+    _bmsResponseHeader,
+    60000,
+  ),
+  VehicleSignalIds.cellSocMin: _LiveSignalSpec(
+    _bmsModuleId,
+    '221E2D',
+    _bmsResponseHeader,
+    60000,
   ),
 };
 
@@ -483,6 +576,18 @@ class RecordingController extends ChangeNotifier {
 
   /// When [readBattery12vNow] queued the read still awaiting its answer.
   DateTime? _battery12vRequestedAt;
+
+  final VehicleDataStore _vehicleData = VehicleDataStore();
+
+  /// The last sample of every live signal read during this recording,
+  /// however old, with the planned intervals that tell when a sample went
+  /// stale. Unlike [liveInfo] it survives reads that fail or answer late;
+  /// like the held tyre and 12 V values it is emptied when the recording
+  /// ends.
+  VehicleDataSnapshot get vehicleData => _vehicleData.snapshot({
+    for (final MapEntry(:key, :value) in _liveSignalSpecs.entries)
+      key: Duration(milliseconds: value.plannedIntervalMs(_settings)),
+  });
 
   BridgeReadExecutor? _discoveryExecutor;
   DiscoveryEngine? _discoveryEngine;
@@ -2037,6 +2142,7 @@ class RecordingController extends ChangeNotifier {
     }
     _tyreHeld.clear();
     _battery12vHeld = null;
+    _vehicleData.clear();
     _battery12vRequestedAt = null;
     _tyreProbeSeenAtEpochMs = null;
     if (discoveryState != null) {
@@ -2085,7 +2191,8 @@ class RecordingController extends ChangeNotifier {
   /// whatever answered into [_liveInfo]. A value only counts while it was
   /// received within its step's [_LiveSignalSpec.freshnessWindow]; an
   /// older one, or one without a receive time, is left null. The 12 V
-  /// battery's is held with its receive time instead, however old. Any
+  /// battery's is held with its receive time instead, however old, and
+  /// every signal's last sample goes to [vehicleData] regardless of age. Any
   /// failure (no live-state support, transport error, …) leaves
   /// [_liveInfo] at [LiveVehicleInfo.empty] — the tiles then simply show
   /// no live info, never a stale or fabricated one. Also records the link
@@ -2093,6 +2200,9 @@ class RecordingController extends ChangeNotifier {
   Future<void> _pollLiveState() async {
     try {
       final state = await _bridge.liveState(_liveSignalSpecs.keys.toList());
+      // A poll in flight when ticking stopped must not refill what ending
+      // the recording just cleared.
+      if (_tickTimer == null) return;
       final now = _now();
       _linkState = state.link.state;
       int? speedKmh;
@@ -2104,7 +2214,7 @@ class RecordingController extends ChangeNotifier {
       double? chargePowerKw;
       int? socBms0319Percent;
       int? socBms0340Percent;
-      int? chargePowerMaxEstimateKw;
+      Uint8List? bms06c7Payload;
       DateTime? newSpeedReadAt;
       for (final exchange in state.exchanges) {
         if (exchange.transport != ObdTransportStatusMessage.ok ||
@@ -2117,47 +2227,53 @@ class RecordingController extends ChangeNotifier {
         final receivedAt = DateTime.fromMillisecondsSinceEpoch(
           receivedAtEpochMs,
         );
-        if (exchange.signalId != _battery12vSignalId &&
-            now.difference(receivedAt) > spec.freshnessWindow(_settings)) {
-          continue;
-        }
         final payload = decodePositivePayload(
           spec.command,
           exchange.rawResponseText!,
           spec.responseHeader,
         );
         if (payload == null) continue;
+        _vehicleData.hold(exchange.signalId, payload, receivedAt);
+        if (exchange.signalId != _battery12vSignalId &&
+            now.difference(receivedAt) > spec.freshnessWindow(_settings)) {
+          continue;
+        }
         switch (exchange.signalId) {
-          case 'module7_22f40d':
+          case VehicleSignalIds.speed:
             speedKmh = decodeSpeedKmh(payload);
             if (receivedAt != _speedReadAt) newSpeedReadAt = receivedAt;
             _speedReadAt = receivedAt;
-          case 'module7_22f446':
+          case VehicleSignalIds.outsideTemp:
             outsideTempC = decodeOutsideTempC(payload);
-          case 'module8_22f4a6':
+          case VehicleSignalIds.odometer:
             odometerKm = decodeOdometerKm(payload);
-          case 'module6_222ab6':
+          case VehicleSignalIds.range:
             rangeKm = decodeRangeKm(payload);
-          case 'module6_222ab8':
+          case VehicleSignalIds.gatewayEnergy:
             storedEnergyWh = decodeStoredEnergyWh(payload);
-          case 'module6_220311':
+          case VehicleSignalIds.chargePower:
             chargePowerKw = decodeChargePowerKw(payload);
-          case 'vag29-7B_221e10':
+          case VehicleSignalIds.batteryTemp:
             batteryTempC = decodeBatteryTempC(payload);
-          case 'vag29-7B_220319':
+          case VehicleSignalIds.soc0319:
             final soc = decodeBmsSocPercent0319(payload);
             socBms0319Percent = soc == null ? null : displaySocPercent(soc);
-          case 'vag29-7B_220340':
+          case VehicleSignalIds.soc0340:
             final soc = decodeBmsSocPercent0340(payload);
             socBms0340Percent = soc == null ? null : displaySocPercent(soc);
-          case 'vag29-7B_2206c7':
-            chargePowerMaxEstimateKw = estimateChargePowerMaxKw(payload);
+          case VehicleSignalIds.chargePowerMaxRaw:
+            bms06c7Payload = payload;
           case _battery12vSignalId:
             if (decodeBattery12v(payload) case final reading?) {
               _holdBattery12v(reading, receivedAt);
             }
         }
       }
+      final chargePowerMax = estimateChargePowerMax(
+        bms06c7Payload: bms06c7Payload,
+        storedEnergyWh: storedEnergyWh,
+        batteryTempC: batteryTempC,
+      );
       _liveInfo = LiveVehicleInfo(
         speedKmh: speedKmh,
         odometerKm: odometerKm,
@@ -2168,7 +2284,8 @@ class RecordingController extends ChangeNotifier {
         chargePowerKw: chargePowerKw,
         socBms0319Percent: socBms0319Percent,
         socBms0340Percent: socBms0340Percent,
-        chargePowerMaxEstimateKw: chargePowerMaxEstimateKw,
+        chargePowerMaxEstimateKw: chargePowerMax?.kw,
+        chargePowerMaxSource: chargePowerMax?.source,
         battery12v: _battery12vHeld,
         tyreValues: Map.unmodifiable(_tyreHeld),
       );

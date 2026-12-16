@@ -7,6 +7,7 @@ import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/bridge/recording_controller.dart';
 import 'package:didscout_app/bridge/vag_ppe_plan_data.dart';
 import 'package:didscout_app/capture/readings.dart';
+import 'package:didscout_app/capture/vehicle_data.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/session/session_markers.dart';
 import 'package:didscout_app/settings/app_settings.dart';
@@ -1035,6 +1036,233 @@ void main() {
       expect(controller.liveInfo.liveSoc(), isNull);
 
       await controller.stop();
+    });
+
+    group('vehicle data', () {
+      ObdSignalExchangeMessage netCharge(int ampereSeconds, Duration age) {
+        final raw = 0x80000000 + ampereSeconds;
+        return bmsExchange(
+          VehicleSignalIds.netCharge,
+          bmsReply([
+            0x62,
+            0x05,
+            0x88,
+            raw >> 24 & 0xFF,
+            raw >> 16 & 0xFF,
+            raw >> 8 & 0xFF,
+            raw & 0xFF,
+          ]),
+          age,
+        );
+      }
+
+      /// 2710 with a total pack voltage of 392.2 V.
+      ObdSignalExchangeMessage packVoltages(Duration age) => bmsExchange(
+        VehicleSignalIds.packVoltages,
+        bmsReply([0x62, 0x27, 0x10, 0x07, 0xAA, 0x07, 0xA8, 0x0F, 0x52, 0, 0]),
+        age,
+      );
+
+      ObdSignalExchangeMessage chargePowerMaxRaw(int raw, Duration age) =>
+          bmsExchange(
+            VehicleSignalIds.chargePowerMaxRaw,
+            bmsReply([0x62, 0x06, 0xC7, raw >> 8, raw & 0xFF]),
+            age,
+          );
+
+      /// 40 kWh stored energy (1600 * 25 Wh) from the gateway.
+      ObdSignalExchangeMessage gatewayEnergy(Duration age) =>
+          ObdSignalExchangeMessage(
+            signalId: VehicleSignalIds.gatewayEnergy,
+            transport: ObdTransportStatusMessage.ok,
+            rawResponseText: '77A 07 62 2A B8 00 00 06 40',
+            receivedAtEpochMs: now.subtract(age).millisecondsSinceEpoch,
+          );
+
+      /// 25 degC battery temperature ((25 + 40) * 8 = 520).
+      ObdSignalExchangeMessage batteryTemp(Duration age) => bmsExchange(
+        VehicleSignalIds.batteryTemp,
+        bmsReply([0x62, 0x1E, 0x10, 0x02, 0x08]),
+        age,
+      );
+
+      Future<void> pollAgainWith(
+        List<ObdSignalExchangeMessage> exchanges,
+      ) async {
+        fakeNative.liveStateResult = ObdLiveStateMessage(
+          link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+          timebaseId: 't1',
+          exchanges: exchanges,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      test('a sample older than its freshness window is held, though '
+          'liveInfo drops it', () async {
+        await pollWith([soc0319(const Duration(seconds: 76))]);
+
+        expect(controller.liveInfo.socBms0319Percent, isNull);
+        final sample = controller.vehicleData.samples[VehicleSignalIds.soc0319];
+        expect(sample, isNotNull);
+        expect(
+          sample!.receivedAt.toUtc(),
+          now.subtract(const Duration(seconds: 76)),
+        );
+        expect(decodeBmsSocPercent0319(sample.payload), closeTo(59.32, 0.01));
+
+        await controller.stop();
+      });
+
+      test('a later poll without an answer keeps the held sample', () async {
+        await pollWith([soc0319(const Duration(seconds: 10))]);
+        expect(controller.liveInfo.socBms0319Percent, 60);
+
+        await pollAgainWith([]);
+
+        expect(controller.liveInfo.socBms0319Percent, isNull);
+        expect(
+          controller.vehicleData.samples[VehicleSignalIds.soc0319]?.receivedAt
+              .toUtc(),
+          now.subtract(const Duration(seconds: 10)),
+        );
+
+        await controller.stop();
+      });
+
+      test('a failed exchange does not replace the held sample', () async {
+        await pollWith([soc0319(const Duration(seconds: 10))]);
+
+        await pollAgainWith([
+          ObdSignalExchangeMessage(
+            signalId: VehicleSignalIds.soc0319,
+            transport: ObdTransportStatusMessage.timeout,
+            receivedAtEpochMs: now.millisecondsSinceEpoch,
+          ),
+        ]);
+
+        expect(
+          controller.vehicleData.samples[VehicleSignalIds.soc0319]?.receivedAt
+              .toUtc(),
+          now.subtract(const Duration(seconds: 10)),
+        );
+
+        await controller.stop();
+      });
+
+      test('the held samples are emptied when the recording ends', () async {
+        await pollWith([soc0319(const Duration(seconds: 10))]);
+        expect(controller.vehicleData.samples, isNotEmpty);
+
+        await controller.stop();
+
+        expect(controller.vehicleData.samples, isEmpty);
+        expect(controller.vehicleData.hvCurrent, isNull);
+      });
+
+      test('carries the planned interval of every live signal', () async {
+        await pollWith([]);
+
+        final intervals = controller.vehicleData.plannedIntervals;
+        expect(
+          intervals[VehicleSignalIds.netCharge],
+          const Duration(seconds: 10),
+        );
+        expect(
+          intervals[VehicleSignalIds.moduleVoltages],
+          const Duration(minutes: 1),
+        );
+        expect(
+          intervals[VehicleSignalIds.speed],
+          Duration(
+            milliseconds: const AppSettings.defaultValues().speedPollIntervalMs,
+          ),
+        );
+
+        await controller.stop();
+      });
+
+      test('the HV current follows two net charge samples, and the power '
+          'the pack voltage', () async {
+        await pollWith([netCharge(0, const Duration(seconds: 20))]);
+        expect(controller.vehicleData.hvCurrent, isNull);
+
+        await pollAgainWith([
+          netCharge(1200, const Duration(seconds: 10)),
+          packVoltages(const Duration(seconds: 10)),
+        ]);
+
+        final current = controller.vehicleData.hvCurrent;
+        expect(current?.amperes, 120);
+        expect(current?.at.toUtc(), now.subtract(const Duration(seconds: 10)));
+        final groups = buildVehicleData(
+          info: controller.liveInfo,
+          snapshot: controller.vehicleData,
+          now: now,
+        );
+        expect(groups.first.rows[2].valueText, '+120.0 A');
+        // 120 A * 392.2 V = 47.064 kW.
+        expect(groups.first.rows[3].valueText, '+47.1 kW');
+
+        await controller.stop();
+      });
+
+      test('a net charge counter that restarts gives no current', () async {
+        await pollWith([netCharge(36000, const Duration(seconds: 20))]);
+
+        await pollAgainWith([netCharge(30, const Duration(seconds: 10))]);
+
+        expect(controller.vehicleData.hvCurrent, isNull);
+
+        await controller.stop();
+      });
+
+      test('the predicted max. charging power is the 06C7 fit while that '
+          'is valid, with its source', () async {
+        await pollWith([
+          chargePowerMaxRaw(300, const Duration(seconds: 5)),
+          gatewayEnergy(const Duration(seconds: 5)),
+          batteryTemp(const Duration(seconds: 5)),
+        ]);
+
+        expect(controller.liveInfo.chargePowerMaxEstimateKw, 52);
+        expect(
+          controller.liveInfo.chargePowerMaxSource,
+          ChargePowerMaxSource.bms06c7,
+        );
+
+        await controller.stop();
+      });
+
+      test('an invalid 06C7 value falls back to the energy and temperature '
+          'fit', () async {
+        await pollWith([
+          chargePowerMaxRaw(481, const Duration(seconds: 5)),
+          gatewayEnergy(const Duration(seconds: 5)),
+          batteryTemp(const Duration(seconds: 5)),
+        ]);
+
+        // 40 kWh at 25 degC: 134.77 kW.
+        expect(controller.liveInfo.chargePowerMaxEstimateKw, 135);
+        expect(
+          controller.liveInfo.chargePowerMaxSource,
+          ChargePowerMaxSource.energyTempModel,
+        );
+
+        await controller.stop();
+      });
+
+      test('without a valid 06C7 value or a fresh energy and temperature '
+          'there is no estimate', () async {
+        await pollWith([
+          chargePowerMaxRaw(481, const Duration(seconds: 5)),
+          gatewayEnergy(const Duration(seconds: 5)),
+        ]);
+
+        expect(controller.liveInfo.chargePowerMaxEstimateKw, isNull);
+        expect(controller.liveInfo.chargePowerMaxSource, isNull);
+
+        await controller.stop();
+      });
     });
   });
 
