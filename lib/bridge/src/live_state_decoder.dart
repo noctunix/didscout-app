@@ -35,6 +35,7 @@ class DecodedLiveState {
     required this.storedEnergyWh,
     required this.batteryTempC,
     required this.chargePowerKw,
+    required this.chargePowerReadAt,
     required this.socBms0319Percent,
     required this.socBms0340Percent,
     required this.chargePowerMax,
@@ -59,6 +60,9 @@ class DecodedLiveState {
   final int? storedEnergyWh;
   final double? batteryTempC;
   final double? chargePowerKw;
+
+  /// When the exchange behind [chargePowerKw] was received; null with it.
+  final DateTime? chargePowerReadAt;
   final int? socBms0319Percent;
   final int? socBms0340Percent;
   final ({int kw, ChargePowerMaxSource source})? chargePowerMax;
@@ -112,6 +116,7 @@ DecodedLiveState decodeLiveState(
   int? storedEnergyWh;
   double? batteryTempC;
   double? chargePowerKw;
+  DateTime? chargePowerReadAt;
   int? socBms0319Percent;
   int? socBms0340Percent;
   Uint8List? bms06c7Payload;
@@ -148,6 +153,7 @@ DecodedLiveState decodeLiveState(
         storedEnergyWh = decodeStoredEnergyWh(payload);
       case VehicleSignalIds.chargePower:
         chargePowerKw = decodeChargePowerKw(payload);
+        chargePowerReadAt = chargePowerKw == null ? null : receivedAt;
       case VehicleSignalIds.batteryTemp:
         batteryTempC = decodeBatteryTempC(payload);
       case VehicleSignalIds.soc0319:
@@ -215,6 +221,7 @@ DecodedLiveState decodeLiveState(
     storedEnergyWh: storedEnergyWh,
     batteryTempC: batteryTempC,
     chargePowerKw: chargePowerKw,
+    chargePowerReadAt: chargePowerReadAt,
     socBms0319Percent: socBms0319Percent,
     socBms0340Percent: socBms0340Percent,
     chargePowerMax: chargePowerMax,

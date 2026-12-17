@@ -25,7 +25,8 @@ Every command sent to the adapter passes an allow-list before it leaves the devi
 ## Features
 
 - One-tap recording that reconnects to the adapter after a dropped link.
-- Phase buttons (drive / charge / stand / park) to mark what the vehicle is doing.
+- Phase buttons (drive / charge / stand / park) to mark what the vehicle is doing; drive,
+  stand and charge are also set from the vehicle's speed and charging power.
 - Reading tiles for the values on the vehicle's displays, prefilled with the live value
   where the app decodes one, so a reading only needs a confirm or a correction.
 - A vehicle data page with every live value the app decodes (drive, HV battery, charging,

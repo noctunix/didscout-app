@@ -28,6 +28,7 @@ import '../discovery/probe.dart'
 import '../discovery/profile_export.dart';
 import '../discovery/scout_status.dart';
 import '../discovery/testplan_check.dart';
+import '../session/charge_phase.dart';
 import '../session/charge_reminder.dart';
 import '../session/experiments.dart';
 import '../session/session_markers.dart';
@@ -354,6 +355,7 @@ class RecordingController extends ChangeNotifier {
   /// one [start] creates.
   final List<SessionMarker> _unflushedMarkers = [];
   ChargeReminderScheduler _chargeReminder;
+  ChargePhaseDetector _chargePhase = ChargePhaseDetector();
   Timer? _tickTimer;
 
   LiveVehicleInfo _liveInfo = LiveVehicleInfo.empty;
@@ -387,8 +389,8 @@ class RecordingController extends ChangeNotifier {
 
   /// Records [MarkerPhase.drive] on a fresh speed above zero and
   /// [MarkerPhase.stand] once the vehicle has stood still for
-  /// [standAfter]. A manual park or charge phase is only ended by driving
-  /// off. [readAt] is the reception time of a speed reading not seen
+  /// [standAfter]. A manual park or charge phase is not ended by standing.
+  /// [readAt] is the reception time of a speed reading not seen
   /// before, or null when this poll brought none.
   void _updateAutomaticPhase(int? speedKmh, DateTime? readAt) {
     if (speedKmh == null) {
@@ -1039,6 +1041,7 @@ class RecordingController extends ChangeNotifier {
       interval: _settings.chargeReminderInterval,
       clock: _clock,
     );
+    _chargePhase = ChargePhaseDetector();
     _nativeStopAt = null;
     _nativeStopReason = null;
     _experimentRun = null;
@@ -1119,6 +1122,7 @@ class RecordingController extends ChangeNotifier {
       interval: _settings.chargeReminderInterval,
       clock: _clock,
     );
+    _chargePhase = ChargePhaseDetector();
     try {
       _setPhase(RecordingPhase.requestingPermissions);
       var permission = await _bridge.permissionStatus();
@@ -1909,6 +1913,13 @@ class RecordingController extends ChangeNotifier {
         tyreValues: Map.unmodifiable(_tyreHeld),
       );
       _updateAutomaticPhase(decoded.speedKmh, decoded.newSpeedReadAt);
+      final chargePhase = _chargePhase.update(
+        powerKw: decoded.chargePowerKw,
+        readAt: decoded.chargePowerReadAt,
+        speedKmh: decoded.speedKmh,
+        current: markers.currentPhase,
+      );
+      if (chargePhase != null) addPhase(chargePhase);
     } catch (_) {
       _liveInfo = LiveVehicleInfo.empty;
       _speedReadAt = null;

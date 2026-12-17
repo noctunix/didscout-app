@@ -2737,6 +2737,31 @@ void main() {
         if (marker is PhaseMarker) marker.phase,
     ];
 
+    /// Moves the clock to [offset] after [base], serves a standing vehicle
+    /// whose gateway reports the charging power raw value [raw] (0.1 kW,
+    /// offset 500), both received at that moment, and lets one poll run.
+    Future<void> readChargePower(int raw, {required Duration at}) async {
+      clockNow = base.add(at);
+      final standing = speedState(0);
+      final rawHex = raw.toRadixString(16).padLeft(4, '0');
+      fakeNative.liveStateResult = ObdLiveStateMessage(
+        link: standing.link,
+        timebaseId: standing.timebaseId,
+        exchanges: [
+          ...standing.exchanges,
+          ObdSignalExchangeMessage(
+            signalId: 'module6_220311',
+            transport: ObdTransportStatusMessage.ok,
+            rawResponseText:
+                '77A 05 62 03 11 ${rawHex.substring(0, 2)} '
+                '${rawHex.substring(2)}',
+            receivedAtEpochMs: clockNow.millisecondsSinceEpoch,
+          ),
+        ],
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
     setUp(() async {
       clockNow = base;
       fakeNative.liveStateResult = speedState(0);
@@ -2800,6 +2825,22 @@ void main() {
       controller.addPhase(MarkerPhase.charge);
       await readSpeed(0, at: const Duration(seconds: 160));
       expect(phases(), [MarkerPhase.park, MarkerPhase.charge]);
+    });
+
+    test('charging power starts the charge phase and its end stand', () async {
+      await readChargePower(8000, at: const Duration(seconds: 10));
+      expect(phases(), isEmpty);
+
+      await readChargePower(8000, at: const Duration(seconds: 20));
+      expect(phases(), [MarkerPhase.charge]);
+
+      await readChargePower(510, at: const Duration(seconds: 30));
+      await readChargePower(8000, at: const Duration(seconds: 40));
+      await readChargePower(510, at: const Duration(seconds: 50));
+      expect(phases(), [MarkerPhase.charge]);
+
+      await readChargePower(510, at: const Duration(seconds: 60));
+      expect(phases(), [MarkerPhase.charge, MarkerPhase.stand]);
     });
 
     test('driving off ends a manual park', () async {
