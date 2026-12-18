@@ -508,8 +508,8 @@ void main() {
       );
 
       // 1000 reads x 150 ms (one BLE read; 8 reads/s would allow 125 ms)
-      // may take 40 % of the read time.
-      const expectedSurveyMs = 375000;
+      // may take 15 % of the read time.
+      const expectedSurveyMs = 1000000;
       expect(stretched['ecus11-7B0_222000'], expectedSurveyMs);
       expect(stretched['ecus11-7B0_2223e7'], expectedSurveyMs);
       expect(stretched['ecus11-7B0_22f187'], stableDidIntervalMs);
@@ -527,8 +527,8 @@ void main() {
         discoveryState: stateWith(didsFrom(0x2000, 1000)),
       );
 
-      // 1000 reads x 500 ms / 0.4.
-      expect(intervalsOf(plan)['ecus11-7B0_222000'], 1250000);
+      // 1000 reads x 500 ms / 0.15, rounded up.
+      expect(intervalsOf(plan)['ecus11-7B0_222000'], 3333334);
     });
 
     test('a stable DID never drops below the stable interval, and follows '
@@ -537,29 +537,25 @@ void main() {
         discoveryState: stateWith([...didsFrom(0x2000, 5000), 'F187']),
       );
 
-      // 5000 reads x 150 ms / 0.4, past the stable interval's 30 min.
-      expect(intervalsOf(plan)['ecus11-7B0_222000'], 1875000);
-      expect(intervalsOf(plan)['ecus11-7B0_22f187'], 1875000);
+      // 5000 reads x 150 ms / 0.15, past the stable interval's 30 min.
+      expect(intervalsOf(plan)['ecus11-7B0_222000'], 5000000);
+      expect(intervalsOf(plan)['ecus11-7B0_22f187'], 5000000);
     });
 
     test('a plan with few survey reads keeps the configured interval', () {
+      final settings = const AppSettings.defaultValues().copyWith(
+        surveyIntervalMinutes: 7,
+        recordingMode: RecordingMode.scoutAndRecordKnown,
+      );
       final intervals = intervalsOf(
         RecordingController.buildPlanForTesting(
-          settings: const AppSettings.defaultValues().copyWith(
-            recordingMode: RecordingMode.scoutAndRecordKnown,
-          ),
+          settings: settings,
           discoveryState: stateWith(didsFrom(0x2000, 10)),
         ),
       );
 
-      expect(
-        intervals['module6_222a04'],
-        const AppSettings.defaultValues().surveyIntervalMs,
-      );
-      expect(
-        intervals['ecus11-7B0_222000'],
-        const AppSettings.defaultValues().surveyIntervalMs,
-      );
+      expect(intervals['module6_222a04'], settings.surveyIntervalMs);
+      expect(intervals['ecus11-7B0_222000'], settings.surveyIntervalMs);
     });
   });
 

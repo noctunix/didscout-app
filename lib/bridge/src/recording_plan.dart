@@ -69,9 +69,9 @@ const int _generatedSurveyIntervalMs = 180000;
 const int _minReadCostMs = 150;
 
 /// Share of the read time, in percent, the survey reads may take at most:
-/// the rest stays with the fixed steps and with discovery, whose one-shot
-/// reads only run in the poller's idle time.
-const int _maxSurveyReadPercent = 40;
+/// the rest stays with the fixed steps and with discovery. The poller
+/// serves every due survey read, so what the survey gets discovery loses.
+const int _maxSurveyReadPercent = 15;
 
 /// One planned ReadDataByIdentifier request carrying several of
 /// [bmsModuleId]'s fixed DIDs, which replaces their single-DID steps.

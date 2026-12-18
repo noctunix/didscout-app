@@ -3054,7 +3054,7 @@ void main() {
       neverGiveUpReconnecting: false,
       reconnectAttempts: 7,
       stopAfterNoVehicleDataMinutes: 10,
-      maxReadsPerSecond: 4,
+      maxReadsPerSecond: 7,
       surveyIntervalMinutes: 8,
       chargeReminderIntervalMinutes: 2,
       autoStartOnPower: false,
@@ -3089,7 +3089,7 @@ void main() {
       expect(limits.reconnectBackoffMaxMs, 90000);
       expect(limits.maxReconnectAttemptsPerGap, 7);
       expect(limits.idleVehicleStopAfterMs, 10 * 60000);
-      expect(limits.maxReadsPerSecond, 4);
+      expect(limits.maxReadsPerSecond, 7);
       final speedStep = fakeNative.lastStartRecordingRequest!.plan.steps
           .firstWhere((s) => s.signalId == 'module7_22f40d');
       expect(speedStep.intervalMs, 20000);
@@ -3152,7 +3152,7 @@ void main() {
     final plan = RecordingController.buildPlanForTesting(
       settings: const AppSettings.defaultValues().copyWith(
         maxReadsPerSecond: 8,
-        surveyIntervalMinutes: 5,
+        surveyIntervalMinutes: 7,
         recordingMode: RecordingMode.scoutAndRecordKnown,
       ),
     );
@@ -3161,7 +3161,7 @@ void main() {
     final surveyStep = plan.steps.firstWhere(
       (s) => s.signalId == 'module6_222a04',
     );
-    expect(surveyStep.intervalMs, 5 * 60000);
+    expect(surveyStep.intervalMs, 7 * 60000);
     // Sanity check the fixture DID used above is really generated at the
     // survey default, matching vag_ppe_plan_data.dart.
     final gateway = vagPpeModules.firstWhere((m) => m.id == 'gateway');
