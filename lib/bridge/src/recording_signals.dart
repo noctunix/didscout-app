@@ -114,8 +114,10 @@ class LiveSignalSpec {
 /// predicted maximum charging power because they are what readings typed
 /// off the vehicle's displays are checked against; the 12 V battery for
 /// its own tile; the battery management's net charge counter, whose
-/// differences give the HV current on the vehicle data page. The page's
-/// other values are read on demand, see [onDemandSignals].
+/// differences give the HV current on the vehicle data page, and its
+/// internal state of charge, which with that counter gives the pack's
+/// capacity. The page's other values are read on demand, see
+/// [onDemandSignals].
 const Map<String, LiveSignalSpec> liveSignalSpecs = {
   VehicleSignalIds.speed: LiveSignalSpec(
     'module7',
@@ -193,6 +195,12 @@ const Map<String, LiveSignalSpec> liveSignalSpecs = {
     '220588',
     bmsResponseHeader,
     30000,
+  ),
+  VehicleSignalIds.internalSoc: LiveSignalSpec(
+    bmsModuleId,
+    '22271D',
+    bmsResponseHeader,
+    60000,
   ),
 };
 

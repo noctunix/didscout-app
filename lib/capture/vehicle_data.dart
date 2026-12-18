@@ -64,6 +64,7 @@ class VehicleDataSnapshot {
   const VehicleDataSnapshot({
     this.samples = const {},
     this.hvCurrent,
+    this.capacity,
     this.plannedIntervals = const {},
   });
 
@@ -77,6 +78,10 @@ class VehicleDataSnapshot {
   /// with the receive time of the sample that completed it; null until two
   /// usable net charge samples exist (see [hvCurrentAmperes]).
   final ({double amperes, DateTime at})? hvCurrent;
+
+  /// The pack's capacity as measured during this recording; null until
+  /// the state of charge has moved far enough (see [CapacityEstimator]).
+  final CapacityEstimate? capacity;
 
   /// The planned read interval of every live signal by signal id, which
   /// [liveFreshnessIntervals] turns into the age from which a sample is
@@ -121,24 +126,153 @@ double? hvCurrentAmperes({
   return amperes.abs() > hvCurrentMaxAmperes ? null : amperes;
 }
 
+/// The pack's capacity measured between two points of a recording.
+@immutable
+class CapacityEstimate {
+  const CapacityEstimate({
+    required this.ampereHours,
+    required this.lowSocPercent,
+    required this.highSocPercent,
+    required this.at,
+  });
+
+  /// The charge one hundred percent of internal state of charge holds.
+  final double ampereHours;
+
+  /// The internal state of charge of the two points it was measured
+  /// between.
+  final double lowSocPercent;
+  final double highSocPercent;
+
+  /// When the later of the two points was read.
+  final DateTime at;
+}
+
+/// The least the internal state of charge must have moved between two
+/// points for them to give a capacity: its 0.05 pp resolution and the
+/// timing of the two reads weigh too much on a smaller span.
+const double capacityMinSocSpanPercent = 20;
+
+/// A gap between two net charge samples from which the counter is no
+/// longer taken to have run on: the battery management may have slept and
+/// started a new cycle in between, which a counter that has already moved
+/// on from zero does not show.
+const Duration capacityMaxCounterGap = Duration(minutes: 10);
+
+/// Measures the pack's capacity from the battery management's net charge
+/// counter and internal state of charge: the charge that went in between
+/// the lowest and the highest state of charge seen, scaled to one hundred
+/// percent.
+///
+/// A state of charge sample is placed on the counter by interpolating
+/// between the two net charge samples around it, so the two need not be
+/// read together; one with no net charge sample within [hvCurrentMaxGap]
+/// on either side is left out. Everything seen is dropped when the counter
+/// resets (see [hvCurrentAmperes]) or pauses for longer than
+/// [capacityMaxCounterGap].
+class CapacityEstimator {
+  ({int netAs, DateTime at})? _previousNet;
+  ({int netAs, DateTime at})? _latestNet;
+  ({double socPercent, DateTime at})? _pendingSoc;
+  ({double socPercent, double netAs, DateTime at})? _low;
+  ({double socPercent, double netAs, DateTime at})? _high;
+
+  /// Takes in the net charge counter's value [netAs] received at [at];
+  /// samples must come in receive order.
+  void addNetCharge(int netAs, DateTime at) {
+    final latest = _latestNet;
+    if (latest != null &&
+        (at.difference(latest.at) > capacityMaxCounterGap ||
+            (latest.netAs.abs() >= hvCounterResetBandAs &&
+                netAs.abs() < hvCounterResetBandAs))) {
+      clear();
+    }
+    _previousNet = _latestNet;
+    _latestNet = (netAs: netAs, at: at);
+    _placePendingSoc();
+  }
+
+  /// Takes in the internal state of charge [socPercent] received at [at].
+  void addInternalSoc(double socPercent, DateTime at) {
+    _pendingSoc = (socPercent: socPercent, at: at);
+    _placePendingSoc();
+  }
+
+  void _placePendingSoc() {
+    final soc = _pendingSoc;
+    final before = _previousNet;
+    final after = _latestNet;
+    if (soc == null || before == null || after == null) return;
+    if (soc.at.isAfter(after.at)) return;
+    _pendingSoc = null;
+    final gap = after.at.difference(before.at);
+    if (soc.at.isBefore(before.at) || gap > hvCurrentMaxGap) return;
+    final share = gap == Duration.zero
+        ? 0.0
+        : soc.at.difference(before.at).inMicroseconds / gap.inMicroseconds;
+    final point = (
+      socPercent: soc.socPercent,
+      netAs: before.netAs + (after.netAs - before.netAs) * share,
+      at: soc.at,
+    );
+    if (_low == null || point.socPercent < _low!.socPercent) _low = point;
+    if (_high == null || point.socPercent > _high!.socPercent) _high = point;
+  }
+
+  /// The capacity between the lowest and the highest state of charge seen,
+  /// or null while they are less than [capacityMinSocSpanPercent] apart.
+  CapacityEstimate? get estimate {
+    final low = _low;
+    final high = _high;
+    if (low == null || high == null) return null;
+    final span = high.socPercent - low.socPercent;
+    if (span < capacityMinSocSpanPercent) return null;
+    return CapacityEstimate(
+      ampereHours: (high.netAs - low.netAs) / 3600 / span * 100,
+      lowSocPercent: low.socPercent,
+      highSocPercent: high.socPercent,
+      at: low.at.isAfter(high.at) ? low.at : high.at,
+    );
+  }
+
+  /// Forgets everything seen.
+  void clear() {
+    _previousNet = null;
+    _latestNet = null;
+    _pendingSoc = null;
+    _low = null;
+    _high = null;
+  }
+}
+
 /// Holds, for the running recording, the last sample of every live signal
-/// and the HV current derived from them. One instance per controller;
-/// [clear] it when a recording ends.
+/// and the HV current and pack capacity derived from them. One instance
+/// per controller; [clear] it when a recording ends.
 class VehicleDataStore {
   final Map<String, VehicleDataSample> _samples = {};
+  final CapacityEstimator _capacity = CapacityEstimator();
   ({double amperes, DateTime at})? _hvCurrent;
 
   /// Holds [payload], received at [receivedAt], as [signalId]'s latest
   /// sample, unless the held one is as new or newer. A new
   /// [VehicleSignalIds.netCharge] sample also updates the HV current from
-  /// the one before it, see [hvCurrentAmperes].
+  /// the one before it, see [hvCurrentAmperes]; it and a new
+  /// [VehicleSignalIds.internalSoc] sample feed the capacity, see
+  /// [CapacityEstimator].
   void hold(String signalId, Uint8List payload, DateTime receivedAt) {
     final previous = _samples[signalId];
     if (previous != null && !receivedAt.isAfter(previous.receivedAt)) return;
     _samples[signalId] = VehicleDataSample(payload, receivedAt);
-    if (signalId != VehicleSignalIds.netCharge || previous == null) return;
-    final previousNetAs = decodeBmsNetChargeAs(previous.payload);
+    if (signalId == VehicleSignalIds.internalSoc) {
+      final socPercent = decodeBmsInternalSocPercent(payload);
+      if (socPercent != null) _capacity.addInternalSoc(socPercent, receivedAt);
+      return;
+    }
+    if (signalId != VehicleSignalIds.netCharge) return;
     final netAs = decodeBmsNetChargeAs(payload);
+    if (netAs != null) _capacity.addNetCharge(netAs, receivedAt);
+    if (previous == null) return;
+    final previousNetAs = decodeBmsNetChargeAs(previous.payload);
     if (previousNetAs == null || netAs == null) return;
     final amperes = hvCurrentAmperes(
       previousNetAs: previousNetAs,
@@ -152,6 +286,7 @@ class VehicleDataStore {
   /// Forgets everything held.
   void clear() {
     _samples.clear();
+    _capacity.clear();
     _hvCurrent = null;
   }
 
@@ -160,6 +295,7 @@ class VehicleDataStore {
       VehicleDataSnapshot(
         samples: Map.unmodifiable(_samples),
         hvCurrent: _hvCurrent,
+        capacity: _capacity.estimate,
         plannedIntervals: Map.unmodifiable(plannedIntervals),
       );
 }
@@ -342,6 +478,7 @@ List<VehicleDataGroup> buildVehicleData({
         decode: decodeBmsEnergyWh,
         format: (v) => '${_fixed(v / 1000, 1)} kWh',
       ),
+      b.capacity(),
       b.signal<int>(
         VehicleSignalIds.range,
         id: VehicleDataRowId.range,
@@ -624,6 +761,27 @@ class _RowBuilder {
       valueText: '${_signed(current.amperes, 1)} A',
       receivedAt: current.at,
       stale: _isStale(VehicleSignalIds.netCharge, current.at),
+    );
+  }
+
+  /// The capacity measured during this recording, with the internal state
+  /// of charge it was measured between. Never stale: it is a property of
+  /// the pack, not of the moment it was read at.
+  VehicleDataRow capacity() {
+    const label = 'Measured capacity';
+    const source = 'derived from BMS 0588 and 271D';
+    final capacity = snapshot.capacity;
+    if (capacity == null) {
+      return _unread(label, VehicleDataConfidence.plausible, source);
+    }
+    final low = capacity.lowSocPercent.toStringAsFixed(1);
+    final high = capacity.highSocPercent.toStringAsFixed(1);
+    return VehicleDataRow(
+      label: label,
+      confidence: VehicleDataConfidence.plausible,
+      source: '$source between $low and $high % internal',
+      valueText: '${_fixed(capacity.ampereHours, 1)} Ah',
+      receivedAt: capacity.at,
     );
   }
 

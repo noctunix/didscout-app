@@ -19,9 +19,9 @@ void main() {
   test('every known profile DID is read, plus the base signals', () {
     final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
     // Speed, energy, range, odometer, outside temp., charging power,
-    // battery temp., the tyre probe, the BMS's 06C7/06C8/0319/0340/0588,
-    // plus 22F449/22F442; none of them is also a profile DID.
-    expect(plan.steps.length, known + 15);
+    // battery temp., the tyre probe, the BMS's 06C7/06C8/0319/0340/0588/
+    // 271D, plus 22F449/22F442; none of them is also a profile DID.
+    expect(plan.steps.length, known + 16);
   });
 
   test('only the tyres module is exempt from the quiet-module backoff', () {
@@ -51,6 +51,7 @@ void main() {
       'vag29-7B_2206c7',
       'module6_222af7',
       'vag29-7B_220588',
+      'vag29-7B_22271d',
       'vag29-7B_2206c8',
       'module7_22f449',
       'module7_22f442',
@@ -168,6 +169,7 @@ void main() {
       'vag29-7B_2206c7',
       'module6_222af7',
       'vag29-7B_220588',
+      'vag29-7B_22271d',
       'vag29-7B_2206c8',
     ];
 
@@ -191,20 +193,25 @@ void main() {
       expect(intervals['tyres_2218a0'], 120000);
     });
 
-    test('reads the net charge counter every 30 s and no other vehicle data '
-        'DID of the battery management as a step', () {
+    test('reads the net charge counter every 30 s, the internal state of '
+        'charge every 60 s and no other vehicle data DID of the battery '
+        'management as a step', () {
       final steps = {for (final s in scoutOnlyPlan.steps) s.signalId: s};
       final netCharge = steps['vag29-7B_220588']!;
       expect(netCharge.intervalMs, 30000);
       expect(netCharge.priority, isTrue);
       expect(netCharge.responseHeader, '17FE007B');
+      final internalSoc = steps['vag29-7B_22271d']!;
+      expect(internalSoc.command, '22271D');
+      expect(internalSoc.intervalMs, 60000);
+      expect(internalSoc.priority, isTrue);
+      expect(internalSoc.responseHeader, '17FE007B');
       for (final did in [
         '0586',
         '0587',
         '271A',
         '2710',
         '271B',
-        '271D',
         '2711',
         '2705',
         '2713',
@@ -577,7 +584,7 @@ void main() {
       );
 
       final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
-      expect(withoutDiscovery.steps, hasLength(known + 15));
+      expect(withoutDiscovery.steps, hasLength(known + 16));
       expect(
         withoutDiscovery.steps.map((s) => s.signalId),
         isNot(contains('ecus11-7B0_222a00')),
@@ -651,14 +658,21 @@ void main() {
       ];
       expect(
         [for (final s in bms) s.signalId],
-        ['vag29-7B_221e1003190340', 'vag29-7B_2206c7058806c8'],
+        [
+          'vag29-7B_22271d',
+          'vag29-7B_221e1003190340',
+          'vag29-7B_2206c7058806c8',
+        ],
+        reason:
+            'the internal state of charge has no step to share a '
+            'request with at its interval',
       );
       expect(
         [for (final s in bms) s.command],
-        ['221E1003190340', '2206C7058806C8'],
+        ['22271D', '221E1003190340', '2206C7058806C8'],
       );
       for (final step in bms) {
-        expect(step.intervalMs, 30000);
+        expect(step.intervalMs, step.command == '22271D' ? 60000 : 30000);
         expect(step.priority, isTrue);
         expect(step.responseHeader, '17FE007B');
       }

@@ -64,7 +64,145 @@ void main() {
     });
   });
 
+  group('CapacityEstimator', () {
+    // 150 Ah: one percentage point is 5400 ampere-seconds.
+    const asPerPoint = 5400;
+
+    /// Feeds a state of charge moving from [fromSoc] by one point a
+    /// minute for [minutes], the counter running along from [startAs].
+    void feed(
+      CapacityEstimator estimator, {
+      required int fromSoc,
+      required int minutes,
+      required int step,
+      int startAs = 100000,
+      int startAt = 0,
+    }) {
+      for (var i = 0; i <= minutes; i++) {
+        final at = after(startAt + i * 60);
+        estimator
+          ..addNetCharge(startAs + i * step * asPerPoint, at)
+          ..addInternalSoc((fromSoc + i * step).toDouble(), at);
+      }
+      estimator.addNetCharge(
+        startAs + minutes * step * asPerPoint,
+        after(startAt + minutes * 60 + 30),
+      );
+    }
+
+    test('scales the charge between the lowest and the highest state of '
+        'charge to one hundred percent', () {
+      final estimator = CapacityEstimator();
+      feed(estimator, fromSoc: 30, minutes: 25, step: 1);
+
+      final estimate = estimator.estimate!;
+      expect(estimate.ampereHours, closeTo(150, 1e-9));
+      expect(estimate.lowSocPercent, 30);
+      expect(estimate.highSocPercent, 55);
+      expect(estimate.at, after(25 * 60));
+    });
+
+    test('a discharge measures the same capacity', () {
+      final estimator = CapacityEstimator();
+      feed(estimator, fromSoc: 70, minutes: 22, step: -1, startAs: 900000);
+
+      final estimate = estimator.estimate!;
+      expect(estimate.ampereHours, closeTo(150, 1e-9));
+      expect(estimate.lowSocPercent, 48);
+      expect(estimate.highSocPercent, 70);
+      expect(estimate.at, after(22 * 60));
+    });
+
+    test('gives nothing while the state of charge moved less than the '
+        'minimum span', () {
+      final estimator = CapacityEstimator();
+      feed(estimator, fromSoc: 30, minutes: 19, step: 1);
+
+      expect(estimator.estimate, isNull);
+    });
+
+    test('places a state of charge sample on the counter by interpolating '
+        'between the net charge samples around it', () {
+      final estimator = CapacityEstimator()
+        ..addNetCharge(100000, t0)
+        ..addInternalSoc(30, after(15))
+        ..addNetCharge(101000, after(30))
+        ..addNetCharge(100500 + 20 * asPerPoint, after(60))
+        ..addInternalSoc(50, after(60))
+        ..addNetCharge(100500 + 20 * asPerPoint, after(90));
+
+      expect(estimator.estimate!.ampereHours, closeTo(150, 1e-9));
+    });
+
+    test('leaves out a state of charge sample without a net charge sample '
+        'close enough on both sides', () {
+      final estimator = CapacityEstimator()
+        ..addNetCharge(100000, t0)
+        ..addInternalSoc(10, after(50))
+        ..addNetCharge(100000, after(100));
+      feed(estimator, fromSoc: 30, minutes: 20, step: 1, startAt: 130);
+
+      expect(estimator.estimate!.lowSocPercent, 30);
+      expect(estimator.estimate!.ampereHours, closeTo(150, 1e-9));
+    });
+
+    test('starts over when the counter resets', () {
+      final estimator = CapacityEstimator();
+      feed(estimator, fromSoc: 30, minutes: 25, step: 1);
+
+      estimator.addNetCharge(10, after(26 * 60));
+
+      expect(estimator.estimate, isNull);
+    });
+
+    test('starts over when the counter paused for longer than it is '
+        'trusted to have run on', () {
+      final estimator = CapacityEstimator();
+      feed(estimator, fromSoc: 30, minutes: 25, step: 1);
+
+      final lastAt = after(25 * 60 + 30);
+      estimator.addNetCharge(235000, lastAt.add(capacityMaxCounterGap));
+      expect(estimator.estimate, isNotNull);
+
+      estimator.addNetCharge(
+        235000,
+        lastAt.add(capacityMaxCounterGap * 2 + const Duration(seconds: 1)),
+      );
+      expect(estimator.estimate, isNull);
+    });
+  });
+
   group('VehicleDataStore', () {
+    test('net charge and internal state of charge samples give the '
+        'capacity, which clear forgets', () {
+      final store = VehicleDataStore();
+      void holdMinute(int i) => store
+        ..hold(
+          VehicleSignalIds.netCharge,
+          netCharge(100000 + i * 5400),
+          after(i * 60),
+        )
+        ..hold(
+          VehicleSignalIds.internalSoc,
+          u16s([(30 + i) * 20]),
+          after(i * 60),
+        );
+      for (var i = 0; i < 20; i++) {
+        holdMinute(i);
+      }
+      expect(store.snapshot({}).capacity, isNull);
+
+      holdMinute(20);
+
+      final capacity = store.snapshot({}).capacity!;
+      expect(capacity.ampereHours, closeTo(150, 1e-9));
+      expect(capacity.lowSocPercent, 30);
+      expect(capacity.highSocPercent, 50);
+
+      store.clear();
+      expect(store.snapshot({}).capacity, isNull);
+    });
+
     test('holds the newest sample per signal, however old', () {
       final store = VehicleDataStore()
         ..hold(VehicleSignalIds.speed, Uint8List.fromList([50]), after(10))
@@ -155,6 +293,45 @@ void main() {
         .singleWhere((g) => g.title == group)
         .rows
         .singleWhere((r) => r.label == label);
+
+    test('the measured capacity is unread until the recording has one', () {
+      final measured = row(
+        build(VehicleDataSnapshot.empty),
+        'HV battery',
+        'Measured capacity',
+      );
+
+      expect(measured.valueText, isNull);
+      expect(measured.receivedAt, isNull);
+    });
+
+    test('the measured capacity names the span it was measured over and '
+        'never goes stale', () {
+      final measured = row(
+        build(
+          VehicleDataSnapshot(
+            capacity: CapacityEstimate(
+              ampereHours: 149.96,
+              lowSocPercent: 30.05,
+              highSocPercent: 52.5,
+              at: t0,
+            ),
+          ),
+          now: after(86400),
+        ),
+        'HV battery',
+        'Measured capacity',
+      );
+
+      expect(measured.valueText, '150.0 Ah');
+      expect(
+        measured.source,
+        'derived from BMS 0588 and 271D between 30.1 and 52.5 % internal',
+      );
+      expect(measured.receivedAt, t0);
+      expect(measured.stale, isFalse);
+      expect(measured.confidence, VehicleDataConfidence.plausible);
+    });
 
     test('groups come in the page order', () {
       final groups = build(VehicleDataSnapshot.empty);

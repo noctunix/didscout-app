@@ -46,7 +46,8 @@ const Map<String, Set<String>> settledDids = {
   // Fixed steps: range, stored energy, charging power; 0430 is a ring
   // buffer of past charging events, not a live value.
   '710': {'2AB6', '2AB8', '0311', '0430'},
-  // Fixed steps: battery temperature, net charge (0588). Decoded: max/min
+  // Fixed steps: battery temperature, net charge (0588), internal state
+  // of charge (271D). Decoded: max/min
   // module temperature (1E0E/1E0F), max/min cell SoC (1E2C/1E2D), max/min
   // cell voltage (1E33/1E34), pack voltage (1E3B). Not live: event memory
   // (018A), time counters (0191/0192), part numbers and build strings of
@@ -61,6 +62,7 @@ const Map<String, Set<String>> settledDids = {
     '1E34',
     '1E3B',
     '0588',
+    '271D',
     '018A',
     '0191',
     '0192',
