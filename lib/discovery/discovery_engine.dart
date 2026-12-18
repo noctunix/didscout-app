@@ -52,6 +52,12 @@ const int maxDidsPerGroupedRead = 3;
 /// ECU's [EcuInfo.multiDid] is given up as unsupported.
 const int maxMultiDidCalibrationFailures = 3;
 
+/// Grouped reads in a row an ECU may reject as malformed (NRC 12/13)
+/// before its [EcuInfo.multiDid] is given up as unsupported. An ECU that
+/// answers grouped reads also rejects the odd one, e.g. one whose records
+/// together exceed its reply buffer.
+const int maxGroupedReadRejections = 3;
+
 /// Default per-step addition to a slice's result-wait deadline (see
 /// [DiscoveryEngine.batchDeadlinePerStep]).
 const Duration defaultBatchDeadlinePerStep = Duration(seconds: 2);
@@ -312,6 +318,10 @@ class DiscoveryEngine {
   /// here is not offered another round by [pump] until its own slice is
   /// finalized, however many other ECUs' slices are also still in flight.
   final Map<String, _InFlightSlice> _inFlight = {};
+
+  /// Per ECU id, the grouped reads it rejected as malformed since its last
+  /// grouped read with any other answer.
+  final Map<String, int> _groupedReadRejections = {};
 
   String? _currentEcuId;
   (String, String)? _currentDidRange;
@@ -587,8 +597,9 @@ class DiscoveryEngine {
   /// (F18x/F19x) first. A compliant ECU omits the negative from its reply
   /// and answers both references (ISO 14229-1:2013 §10.2), so the reply
   /// starts with the first reference and carries the second after it; an
-  /// ECU that answers only one DID per request cannot pass. Null while
-  /// [ecu] has no such negative or fewer than two references.
+  /// ECU that answers only one DID per request cannot pass
+  /// ([_calibrationOutcome]). Null while [ecu] has no such negative or
+  /// fewer than two references.
   List<String>? _calibrationDids(String ecuId, EcuInfo ecu) {
     final usable =
         ecu.discovered
@@ -1166,10 +1177,12 @@ class DiscoveryEngine {
   ///
   /// A grouped step's result is first mapped back to its DIDs
   /// ([_groupedResultFor]); a DID it cannot settle is read again singly
-  /// (a re-read), queued at the front of [EcuInfo.unanswered]. A grouped
-  /// step the ECU rejects as malformed (NRC 12/13) marks the ECU
+  /// (a re-read), queued at the front of [EcuInfo.unanswered]. So are the
+  /// DIDs of a grouped step the ECU rejects as malformed (NRC 12/13); the
+  /// [maxGroupedReadRejections]th such step in a row marks the ECU
   /// [MultiDidSupport.unsupported] and re-reads every grouped DID of the
-  /// slice.
+  /// slice. A calibration read's assumed negative that answered after all
+  /// ([_leadsWithDid]) is queued the same way.
   ///
   /// Every DID with a vehicle-side answer ([_isAnswer]) that is no
   /// re-read is then booked via [_finalizeAnsweredDid]; [_Slice.source]'s
@@ -1198,20 +1211,35 @@ class DiscoveryEngine {
     final calibrationOutcome = calibration == null
         ? null
         : _calibrationOutcome(
+            calibration[0],
             calibration[1],
             calibration[2],
             calibrationResult,
           );
+    if (calibration != null &&
+        _leadsWithDid(calibrationResult, calibration[0]) &&
+        !ecu.unanswered.contains(calibration[0])) {
+      ecu.unanswered.insert(0, calibration[0]);
+    }
 
     var groupRejected = false;
+    var rejections = _groupedReadRejections[ecuId] ?? 0;
     for (var i = 0; i < slice.groups.length; i++) {
-      if (stepResults[i]?.status case ProbeNrc(
-        code: 0x12 || 0x13,
-      ) when slice.groups[i].length > 1) {
-        groupRejected = true;
+      final status = stepResults[i]?.status;
+      if (slice.groups[i].length == 1 || status == null) {
+        continue;
+      }
+      if (status case ProbeNrc(code: 0x12 || 0x13)) {
+        rejections += 1;
+        if (rejections >= maxGroupedReadRejections) {
+          groupRejected = true;
+        }
+      } else if (_isAnswer(status)) {
+        rejections = 0;
       }
     }
     if (groupRejected) {
+      rejections = 0;
       _setMultiDid(ecu, ecuId, MultiDidSupport.unsupported);
     }
 
@@ -1296,6 +1324,9 @@ class DiscoveryEngine {
       return const [];
     }
     _applyCalibration(ecu, ecuId, calibrationOutcome, sliceAsleep: false);
+    // Only now: a slice that looked asleep is read again as queued, and
+    // its rejected grouped reads would count twice.
+    _groupedReadRejections[ecuId] = rejections;
 
     switch (slice.source) {
       case _BatchSource.scanOrder:
@@ -1385,21 +1416,37 @@ class DiscoveryEngine {
     return false;
   }
 
+  /// Whether [result] is a positive multi-DID reply whose first record is
+  /// [did]'s.
+  static bool _leadsWithDid(ProbeResult? result, String did) {
+    final payload = result?.payload;
+    return result?.status is ProbeOk &&
+        payload != null &&
+        payload.length >= 2 &&
+        hex4((payload[0] << 8) | payload[1]) == did;
+  }
+
   /// Reads a calibration read's [result] for an ECU whose calibration
-  /// asked for a known negative, then [first] and [second]: a positive
-  /// reply passes only if it starts with [first]'s record and [second]'s
-  /// two bytes follow somewhere after that record's DID echo.
-  static _CalibrationOutcome _calibrationOutcome(
+  /// asked for [negative], a DID taken for unsupported, then [first] and
+  /// [second]: a positive reply passes only if it starts with [first]'s
+  /// record and [second]'s two bytes follow somewhere after that record's
+  /// DID echo. A reply that starts with [negative]'s record instead (the
+  /// ECU supports that DID after all) decides nothing and gives null: a
+  /// record of unknown length cannot be told from the references' echoes
+  /// behind it, so the next calibration read asks with another negative.
+  static _CalibrationOutcome? _calibrationOutcome(
+    String negative,
     String first,
     String second,
     ProbeResult? result,
   ) {
     switch (result?.status) {
       case ProbeOk():
-        final payload = result!.payload;
-        return payload != null &&
-                payload.length >= 4 &&
-                hex4((payload[0] << 8) | payload[1]) == first &&
+        if (_leadsWithDid(result, negative)) {
+          return null;
+        }
+        final payload = result!.payload ?? const <int>[];
+        return _leadsWithDid(result, first) &&
                 _containsDid(payload.sublist(2), second)
             ? _CalibrationOutcome.supported
             : _CalibrationOutcome.unsupported;

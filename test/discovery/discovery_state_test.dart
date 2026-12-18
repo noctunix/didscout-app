@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:didscout_app/discovery/discovery_state.dart';
@@ -149,6 +150,32 @@ void main() {
         expect(gateway.slow, isEmpty);
       },
     );
+
+    test('unsupported saved under older multi-DID rules loads as unknown '
+        'to be calibrated again, supported is kept', () {
+      Map<String, dynamic> saved(String support) => {
+        'requestHeader': '7A1',
+        'protocol': 6,
+        'multiDid': support,
+        'multiDidCalibrationFailures': 3,
+      };
+      final ecus = {
+        'given-up': saved('unsupported'),
+        'grouped': saved('supported')..['requestHeader'] = '7A2',
+      };
+
+      final older = DiscoveryState.fromJson({'ecus': ecus});
+      final current = DiscoveryState.fromJson(
+        jsonDecode(jsonEncode({...DiscoveryState().toJson(), 'ecus': ecus}))
+            as Map<String, dynamic>,
+      );
+
+      expect(older.ecus['given-up']!.multiDid, MultiDidSupport.unknown);
+      expect(older.ecus['given-up']!.multiDidCalibrationFailures, 0);
+      expect(older.ecus['grouped']!.multiDid, MultiDidSupport.supported);
+      expect(current.ecus['given-up']!.multiDid, MultiDidSupport.unsupported);
+      expect(current.ecus['given-up']!.multiDidCalibrationFailures, 3);
+    });
 
     test('an ECU saved before multi-DID calibration existed loads as '
         'unknown, and so does an unrecognised value', () {
@@ -331,6 +358,7 @@ void main() {
         ..['multiDidCalibrationFailures'] = failures);
 
       final state = DiscoveryState.fromJson({
+        'multiDidRulesVersion': multiDidRulesVersion,
         'ecus': {
           'a': withMultiDid('7A1', MultiDidSupport.unknown, 2),
           'a2': withMultiDid('7A1', MultiDidSupport.supported, 0),

@@ -74,10 +74,16 @@ enum MultiDidSupport {
   /// Calibrated: scan-order reads may group several DIDs.
   supported,
 
-  /// Calibration failed or the ECU rejected a grouped read; single-DID
-  /// reads only.
+  /// Calibration failed or the ECU kept rejecting grouped reads;
+  /// single-DID reads only.
   unsupported,
 }
+
+/// Version of the rules that decide [MultiDidSupport.unsupported]. State
+/// saved under an older version loads such an ECU as
+/// [MultiDidSupport.unknown], so it is calibrated again by the current
+/// rules.
+const int multiDidRulesVersion = 2;
 
 /// Everything the discovery engine knows about one ECU: how to address
 /// it, what it identified as, and how far its DID scan has gotten.
@@ -372,27 +378,39 @@ class DiscoveryState {
     'lastRediscoveryTime': lastRediscoveryTime?.toUtc().toIso8601String(),
     'learnedRecordings': learnedRecordings.toList(),
     'experimentCompletions': experimentCompletions,
+    'multiDidRulesVersion': multiDidRulesVersion,
   };
 
   /// Drops a [phantomEcu11EcuId] entry an earlier sweep persisted, so it is
   /// neither scanned again nor added to a recording's plan, merges entries
   /// that address the same ECU ([_mergeByRequestHeader]), and un-marks an
   /// inventory stage done without an [inventorySwept] entry, which an
-  /// aborted sweep may have marked done, so it runs again.
+  /// aborted sweep may have marked done, so it runs again. An ECU given up
+  /// as [MultiDidSupport.unsupported] under older rules
+  /// ([multiDidRulesVersion]) becomes [MultiDidSupport.unknown] again.
   factory DiscoveryState.fromJson(Map<String, dynamic> json) {
     final inventorySwept = {
       for (final MapEntry(:key, :value)
           in (json['inventorySwept'] as Map<dynamic, dynamic>? ?? {}).entries)
         key as String: Set<String>.from(value as List<dynamic>),
     };
+    final ecus = _mergeByRequestHeader({
+      for (final MapEntry(:key, :value)
+          in (json['ecus'] as Map<dynamic, dynamic>? ?? {}).entries)
+        if (key != phantomEcu11EcuId &&
+            value['requestHeader'] != tyreRequestHeader)
+          key as String: EcuInfo.fromJson(value as Map<String, dynamic>),
+    });
+    if ((json['multiDidRulesVersion'] as int? ?? 1) < multiDidRulesVersion) {
+      for (final ecu in ecus.values) {
+        if (ecu.multiDid == MultiDidSupport.unsupported) {
+          ecu.multiDid = MultiDidSupport.unknown;
+          ecu.multiDidCalibrationFailures = 0;
+        }
+      }
+    }
     return DiscoveryState(
-      ecus: _mergeByRequestHeader({
-        for (final MapEntry(:key, :value)
-            in (json['ecus'] as Map<dynamic, dynamic>? ?? {}).entries)
-          if (key != phantomEcu11EcuId &&
-              value['requestHeader'] != tyreRequestHeader)
-            key as String: EcuInfo.fromJson(value as Map<String, dynamic>),
-      }),
+      ecus: ecus,
       inventoryStagesDone: {
         for (final stage in json['inventoryStagesDone'] as List<dynamic>? ?? [])
           if (inventorySwept.containsKey(stage)) stage as String,

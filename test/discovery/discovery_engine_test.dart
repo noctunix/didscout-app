@@ -2721,8 +2721,8 @@ void main() {
       engine.dispose();
     });
 
-    test('NRC 13 to a grouped read turns the ECU unsupported and re-reads '
-        'every grouped DID singly', () async {
+    test('NRC 13 to grouped reads in a row turns the ECU unsupported and '
+        're-reads every grouped DID singly', () async {
       final executor = FakeExecutor()
         ..respond = simulatedEcu(
           truth,
@@ -2750,6 +2750,56 @@ void main() {
       expect(
         executor.submittedSteps.skip(6).where((s) => s.command.length > 6),
         isEmpty,
+      );
+
+      engine.dispose();
+    });
+
+    test('a grouped read rejected now and then is read again singly and '
+        'the ECU stays supported', () async {
+      final executor = FakeExecutor();
+      final compliant = simulatedEcu(truth, at: now);
+      const tooLongTogether = {'2A10', '2A47', '2A80', '2AFF'};
+      final rejected = <String>[];
+      executor.respond = (step) {
+        final dids = didsOf(step.command);
+        if (dids.length > 1 && dids.any(tooLongTogether.contains)) {
+          rejected.add(step.command);
+          return ProbeResult(
+            signalId: step.signalId,
+            status: const ProbeNrc(0x13),
+            at: now,
+          );
+        }
+        return compliant(step);
+      };
+      final state = DiscoveryState();
+      final ecu = state.ecus['test'] = testEcu(
+        multiDid: MultiDidSupport.supported,
+      );
+      final engine = buildEngine(executor, state);
+
+      var stepsAtThirdRejection = -1;
+      for (var batch = 0; batch < 100; batch++) {
+        if (ecu.scanPosition >= 256 && ecu.unanswered.isEmpty) {
+          break;
+        }
+        await engine.runDiscoveryBatch('test', now);
+        if (stepsAtThirdRejection < 0 &&
+            rejected.length >= maxGroupedReadRejections) {
+          stepsAtThirdRejection = executor.submittedSteps.length;
+        }
+      }
+
+      expect(stepsAtThirdRejection, greaterThan(0));
+      expect(ecu.multiDid, MultiDidSupport.supported);
+      expect(ecu.discovered, truth.keys.toSet());
+      expect(
+        executor.submittedSteps
+            .skip(stepsAtThirdRejection)
+            .where((s) => didsOf(s.command).length > 1),
+        isNotEmpty,
+        reason: 'later batches still group',
       );
 
       engine.dispose();
@@ -2939,7 +2989,7 @@ void main() {
           ? ProbeResult(
               signalId: step.signalId,
               status: const ProbeOk(),
-              payload: const [0x2A, 0x0F, 0x00],
+              payload: const [0x2A, 0x04, 0x00],
               at: now,
             )
           : compliant(step);
@@ -2952,6 +3002,69 @@ void main() {
       await engine.runDiscoveryBatch('test', now);
 
       expect(ecu.multiDid, MultiDidSupport.unsupported);
+
+      engine.dispose();
+    });
+
+    test(
+      'a calibration reply led by the assumed negative decides nothing: '
+      'that DID is read again and the next calibration read decides',
+      () async {
+        final records = {
+          ...truth,
+          '2A0F': [0x00, 0x09],
+        };
+        final executor = FakeExecutor()
+          ..respond = simulatedEcu(records, at: now);
+        final state = DiscoveryState();
+        final ecu = state.ecus['test'] = testEcu()
+          ..discovered = {'2A03', '2A04'}
+          ..scanPosition = 16;
+        final engine = buildEngine(executor, state);
+
+        await engine.runDiscoveryBatch('test', now);
+
+        expect(executor.submittedSteps.last.command, '222A0F2A032A04');
+        expect(ecu.multiDid, MultiDidSupport.unknown);
+        expect(ecu.multiDidCalibrationFailures, 0);
+        expect(ecu.unanswered.first, '2A0F');
+
+        await scanRange(engine, ecu, 256);
+
+        expect(ecu.multiDid, MultiDidSupport.supported);
+        expect(ecu.discovered, records.keys.toSet());
+
+        engine.dispose();
+      },
+    );
+
+    test('an assumed negative whose record carries both reference DIDs '
+        'does not pass an ECU that answers one DID per request', () async {
+      final records = {
+        ...truth,
+        '2A0F': [0x2A, 0x03, 0x00, 0x2A, 0x04],
+      };
+      final executor = FakeExecutor()
+        ..respond = simulatedEcu(
+          records,
+          at: now,
+          behavior: MultiDidBehavior.answersFirstSupportedOnly,
+        );
+      final state = DiscoveryState();
+      final ecu = state.ecus['test'] = testEcu()
+        ..discovered = {'2A03', '2A04'}
+        ..scanPosition = 16;
+      final engine = buildEngine(executor, state);
+
+      await engine.runDiscoveryBatch('test', now);
+
+      expect(executor.submittedSteps.last.command, '222A0F2A032A04');
+      expect(ecu.multiDid, MultiDidSupport.unknown);
+
+      await scanRange(engine, ecu, 256);
+
+      expect(ecu.multiDid, MultiDidSupport.unsupported);
+      expect(ecu.discovered, records.keys.toSet());
 
       engine.dispose();
     });
