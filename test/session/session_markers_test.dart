@@ -313,7 +313,7 @@ void main() {
         savedAt: DateTime.utc(2026, 1, 1, 10, 0),
         source: ReadingSource.typed,
         liveValue: 135,
-        liveSource: ChargePowerMaxSource.energyTempModel.wireName,
+        liveSource: chargePowerMaxLiveSource,
       );
       expect(marker.toJson()['live_source'], 'fit');
     });

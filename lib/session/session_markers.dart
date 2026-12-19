@@ -172,9 +172,9 @@ class ReadingMarker extends SessionMarker {
   /// after they were read (the tyres); null otherwise.
   final DateTime? liveReadAt;
 
-  /// The wire name of the source that produced [liveValue] ([SocSource] or
-  /// [ChargePowerMaxSource]), recorded for the state of charge and the
-  /// predicted maximum charging power only.
+  /// The wire name of the source that produced [liveValue]
+  /// ([SocSource.wireName] or [chargePowerMaxLiveSource]), recorded for the
+  /// state of charge and the predicted maximum charging power only.
   final String? liveSource;
 
   /// The vehicle's live speed at read time, if any.

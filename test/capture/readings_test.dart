@@ -283,43 +283,6 @@ void main() {
     });
   });
 
-  group('estimateChargePowerMaxKw', () {
-    test('uint16 at byte 0, times 0.2115 minus 11.9, rounded', () {
-      // 300 (0x012C) * 0.2115 - 11.9 = 51.55.
-      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0x2C])), 52);
-      // Trailing bytes are ignored.
-      expect(
-        estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0x2C, 0xFF, 0xFF])),
-        52,
-      );
-    });
-
-    test('is valid up to a raw value of 480 only', () {
-      // 480 (0x01E0) * 0.2115 - 11.9 = 89.62.
-      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0xE0])), 90);
-      expect(
-        estimateChargePowerMaxKw(Uint8List.fromList([0x01, 0xE1])),
-        isNull,
-      );
-      expect(
-        estimateChargePowerMaxKw(Uint8List.fromList([0xFF, 0xFF])),
-        isNull,
-      );
-    });
-
-    test('is clamped to 0 kW', () {
-      // 0 -> -11.9; 50 (0x32) -> -1.325; 60 (0x3C) -> 0.79.
-      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x00, 0x00])), 0);
-      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x00, 0x32])), 0);
-      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x00, 0x3C])), 1);
-    });
-
-    test('too short is null', () {
-      expect(estimateChargePowerMaxKw(Uint8List.fromList([0x01])), isNull);
-      expect(estimateChargePowerMaxKw(Uint8List(0)), isNull);
-    });
-  });
-
   group('estimateChargePowerMaxKwFromEnergy', () {
     test('evaluates the fit and rounds to whole kW', () {
       // E = 40 kWh, T = 25 degC:
@@ -344,57 +307,6 @@ void main() {
       expect(estimateChargePowerMaxKwFromEnergy(40000, 1.99), isNull);
       expect(estimateChargePowerMaxKwFromEnergy(40000, 45), isNotNull);
       expect(estimateChargePowerMaxKwFromEnergy(40000, 45.01), isNull);
-    });
-  });
-
-  group('estimateChargePowerMax', () {
-    final valid06c7 = Uint8List.fromList([0x01, 0x2C]); // 52 kW
-    final invalid06c7 = Uint8List.fromList([0x01, 0xE1]);
-
-    test('2206C7 stays the source while it is valid', () {
-      expect(
-        estimateChargePowerMax(
-          bms06c7Payload: valid06c7,
-          storedEnergyWh: 40000,
-          batteryTempC: 25,
-        ),
-        (kw: 52, source: ChargePowerMaxSource.bms06c7),
-      );
-    });
-
-    test(
-      'an invalid 2206C7 falls back to the energy and temperature model',
-      () {
-        expect(
-          estimateChargePowerMax(
-            bms06c7Payload: invalid06c7,
-            storedEnergyWh: 40000,
-            batteryTempC: 25,
-          ),
-          (kw: 135, source: ChargePowerMaxSource.energyTempModel),
-        );
-        expect(
-          estimateChargePowerMax(storedEnergyWh: 40000, batteryTempC: 25),
-          (kw: 135, source: ChargePowerMaxSource.energyTempModel),
-        );
-      },
-    );
-
-    test('is null without a valid 2206C7 and a usable energy and temp.', () {
-      expect(estimateChargePowerMax(bms06c7Payload: invalid06c7), isNull);
-      expect(estimateChargePowerMax(storedEnergyWh: 40000), isNull);
-      expect(estimateChargePowerMax(batteryTempC: 25), isNull);
-      expect(
-        estimateChargePowerMax(storedEnergyWh: 40000, batteryTempC: 50),
-        isNull,
-      );
-    });
-
-    test('the marker spellings are 06C7 and fit', () {
-      expect(
-        [for (final s in ChargePowerMaxSource.values) s.wireName],
-        ['06C7', 'fit'],
-      );
     });
   });
 

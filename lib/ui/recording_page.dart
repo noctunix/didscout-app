@@ -218,13 +218,8 @@ class _RecordingPageState extends State<RecordingPage> {
           '(${_groupThousands(storedEnergyWh)} Wh, $accuracy)';
     }
     if (liveValue != null && quantity == ReadingQuantity.chargePowerMax) {
-      final basis =
-          _controller.liveInfo.chargePowerMaxSource ==
-              ChargePowerMaxSource.energyTempModel
-          ? 'stored energy and battery temp., ±11 kW'
-          : 'battery management DID 06C7, ±8 kW';
       return 'Vehicle estimate ≈ ${formatReadingValue(liveValue)} '
-          '${quantity.unit} ($basis)';
+          '${quantity.unit} (stored energy and battery temp., ±11 kW)';
     }
     if (liveValue != null && liveReadAt != null) {
       return 'Vehicle read ${formatReadingValue(liveValue)} ${quantity.unit} '
@@ -253,7 +248,7 @@ class _RecordingPageState extends State<RecordingPage> {
     final liveSourceName = switch (quantity) {
       ReadingQuantity.soc => liveSource?.wireName,
       ReadingQuantity.chargePowerMax =>
-        _controller.liveInfo.chargePowerMaxSource?.wireName,
+        liveValue == null ? null : chargePowerMaxLiveSource,
       _ => null,
     };
     final liveReadAt = liveValue == null

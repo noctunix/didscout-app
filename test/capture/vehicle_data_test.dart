@@ -571,26 +571,11 @@ void main() {
       final temp = u16s([520]);
       const label = 'Max. charging power (predicted)';
 
-      test('uses the 06C7 fit while it is valid', () {
+      test('is the energy and temperature model, whatever 06C7 reads', () {
         final groups = build(
           snapshotOf({
+            // 300 gave 52 kW under the former 06C7 line.
             VehicleSignalIds.chargePowerMaxRaw: u16s([300]),
-            VehicleSignalIds.gatewayEnergy: energy,
-            VehicleSignalIds.batteryTemp: temp,
-          }),
-        );
-
-        final r = row(groups, 'Charging', label);
-        // 300 * 0.2115 - 11.9 = 51.55.
-        expect(r.valueText, '52 kW');
-        expect(r.source, contains('06C7'));
-        expect(r.confidence, VehicleDataConfidence.estimate);
-      });
-
-      test('falls back to the energy and temperature model', () {
-        final groups = build(
-          snapshotOf({
-            VehicleSignalIds.chargePowerMaxRaw: u16s([481]),
             VehicleSignalIds.gatewayEnergy: energy,
             VehicleSignalIds.batteryTemp: temp,
           }),
@@ -601,6 +586,7 @@ void main() {
         expect(r.valueText, '135 kW');
         expect(r.source, contains('2AB8'));
         expect(r.source, contains('1E10'));
+        expect(r.confidence, VehicleDataConfidence.estimate);
       });
 
       test('is as old as its oldest input and stale if one is', () {

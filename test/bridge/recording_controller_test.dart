@@ -1229,53 +1229,34 @@ void main() {
         await controller.stop();
       });
 
-      test('the predicted max. charging power is the 06C7 fit while that '
-          'is valid, with its source', () async {
+      test('the predicted max. charging power is the energy and temperature '
+          'fit, whatever 06C7 reads', () async {
         await pollWith([
+          // 300 gave 52 kW under the former 06C7 line.
           chargePowerMaxRaw(300, const Duration(seconds: 5)),
-          gatewayEnergy(const Duration(seconds: 5)),
-          batteryTemp(const Duration(seconds: 5)),
-        ]);
-
-        expect(controller.liveInfo.chargePowerMaxEstimateKw, 52);
-        expect(
-          controller.liveInfo.chargePowerMaxSource,
-          ChargePowerMaxSource.bms06c7,
-        );
-
-        await controller.stop();
-      });
-
-      test('an invalid 06C7 value falls back to the energy and temperature '
-          'fit', () async {
-        await pollWith([
-          chargePowerMaxRaw(481, const Duration(seconds: 5)),
           gatewayEnergy(const Duration(seconds: 5)),
           batteryTemp(const Duration(seconds: 5)),
         ]);
 
         // 40 kWh at 25 degC: 134.77 kW.
         expect(controller.liveInfo.chargePowerMaxEstimateKw, 135);
-        expect(
-          controller.liveInfo.chargePowerMaxSource,
-          ChargePowerMaxSource.energyTempModel,
-        );
 
         await controller.stop();
       });
 
-      test('without a valid 06C7 value or a fresh energy and temperature '
-          'there is no estimate', () async {
-        await pollWith([
-          chargePowerMaxRaw(481, const Duration(seconds: 5)),
-          gatewayEnergy(const Duration(seconds: 5)),
-        ]);
+      test(
+        'without a fresh energy and temperature there is no estimate',
+        () async {
+          await pollWith([
+            chargePowerMaxRaw(300, const Duration(seconds: 5)),
+            gatewayEnergy(const Duration(seconds: 5)),
+          ]);
 
-        expect(controller.liveInfo.chargePowerMaxEstimateKw, isNull);
-        expect(controller.liveInfo.chargePowerMaxSource, isNull);
+          expect(controller.liveInfo.chargePowerMaxEstimateKw, isNull);
 
-        await controller.stop();
-      });
+          await controller.stop();
+        },
+      );
     });
 
     group('grouped reads', () {
@@ -1616,7 +1597,7 @@ void main() {
         expect(info.batteryTempC, 25);
         expect(info.socBms0319Percent, 60);
         expect(info.socBms0340Percent, 60);
-        expect(info.chargePowerMaxEstimateKw, 52);
+        expect(info.chargePowerMaxEstimateKw, 135);
         expect(info.batteryTempC, startedInfo.batteryTempC);
         expect(info.socBms0319Percent, startedInfo.socBms0319Percent);
         expect(info.socBms0340Percent, startedInfo.socBms0340Percent);
@@ -1624,7 +1605,6 @@ void main() {
           info.chargePowerMaxEstimateKw,
           startedInfo.chargePowerMaxEstimateKw,
         );
-        expect(info.chargePowerMaxSource, startedInfo.chargePowerMaxSource);
         expect(samples.keys.toSet(), startedSamples.keys.toSet());
         expect(samples.keys, contains(VehicleSignalIds.netCharge));
         for (final MapEntry(:key, :value) in startedSamples.entries) {

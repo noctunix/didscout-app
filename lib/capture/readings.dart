@@ -163,20 +163,9 @@ enum SocSource {
   final String wireName;
 }
 
-/// Which estimate produced a live predicted maximum charging power.
-enum ChargePowerMaxSource {
-  /// [estimateChargePowerMaxKw], the fit on battery management DID `06C7`.
-  bms06c7('06C7'),
-
-  /// [estimateChargePowerMaxKwFromEnergy], the fit on stored energy and
-  /// battery temperature.
-  energyTempModel('fit');
-
-  const ChargePowerMaxSource(this.wireName);
-
-  /// The value written to a reading marker's `live_source`.
-  final String wireName;
-}
+/// The `live_source` a reading marker records for a predicted maximum
+/// charging power prefilled from [estimateChargePowerMaxKwFromEnergy].
+const String chargePowerMaxLiveSource = 'fit';
 
 /// The vehicle's own live values, decoded from the bridge's live-state
 /// query. A field is null when its signal hasn't answered yet, or when no
@@ -195,7 +184,6 @@ class LiveVehicleInfo {
     this.socBms0319Percent,
     this.socBms0340Percent,
     this.chargePowerMaxEstimateKw,
-    this.chargePowerMaxSource,
     this.battery12v,
     this.tyreValues = const {},
   });
@@ -216,13 +204,10 @@ class LiveVehicleInfo {
   final int? socBms0319Percent;
   final int? socBms0340Percent;
 
-  /// The predicted maximum charging power from [estimateChargePowerMax]
-  /// over the fresh samples; null while neither estimate is valid.
+  /// The predicted maximum charging power from
+  /// [estimateChargePowerMaxKwFromEnergy] over the fresh samples; null
+  /// while that has no valid input.
   final int? chargePowerMaxEstimateKw;
-
-  /// Which estimate produced [chargePowerMaxEstimateKw]; null exactly when
-  /// that is.
-  final ChargePowerMaxSource? chargePowerMaxSource;
 
   /// The 12 V battery state last read during this recording, with the
   /// time it was received; held however old, so a tile can show its age.
@@ -376,21 +361,6 @@ double? decodeBmsSocPercent0340(Uint8List payload) {
 }
 
 /// Estimates the predicted maximum charging power the vehicle displays
-/// from a `2206C7` (battery management `17FC007B`) positive payload, in
-/// whole kW: uint16 big-endian at byte 0, times 0.2115 minus 11.9,
-/// clamped to 0. Not a decoded DID: a fit of the owner's readings on this
-/// one vehicle (53 readings, 21 sessions; leave-one-session-out p90 error
-/// 8 kW, max 15 kW). Only valid up to a raw value of 480 (about 90 kW);
-/// above it the readings scatter between 100 and 260 kW, so the estimate
-/// is null there, as it is for a payload shorter than two bytes.
-int? estimateChargePowerMaxKw(Uint8List payload) {
-  if (payload.length < 2) return null;
-  final raw = (payload[0] << 8) | payload[1];
-  if (raw > 480) return null;
-  return max((raw * 0.2115 - 11.9).round(), 0);
-}
-
-/// Estimates the predicted maximum charging power the vehicle displays
 /// from the stored energy and the battery temperature, in whole kW,
 /// clamped to 0-270. Not a decoded DID: a fit of the owner's readings on
 /// this one vehicle (189 readings, 4-261 kW, 40 sessions;
@@ -412,29 +382,6 @@ int? estimateChargePowerMaxKwFromEnergy(
       0.00735392 * e * e +
       0.00962776 * t * t;
   return kw.round().clamp(0, 270);
-}
-
-/// The predicted maximum charging power from whichever estimate is valid:
-/// [estimateChargePowerMaxKw] of the `2206C7` payload [bms06c7Payload]
-/// while that is, else [estimateChargePowerMaxKwFromEnergy] when both
-/// [storedEnergyWh] and [batteryTempC] are known. Null when neither is.
-({int kw, ChargePowerMaxSource source})? estimateChargePowerMax({
-  Uint8List? bms06c7Payload,
-  int? storedEnergyWh,
-  double? batteryTempC,
-}) {
-  if (bms06c7Payload != null) {
-    if (estimateChargePowerMaxKw(bms06c7Payload) case final kw?) {
-      return (kw: kw, source: ChargePowerMaxSource.bms06c7);
-    }
-  }
-  if (storedEnergyWh != null && batteryTempC != null) {
-    if (estimateChargePowerMaxKwFromEnergy(storedEnergyWh, batteryTempC)
-        case final kw?) {
-      return (kw: kw, source: ChargePowerMaxSource.energyTempModel);
-    }
-  }
-  return null;
 }
 
 /// Decodes a `220588` (battery management `17FC007B`) positive payload:

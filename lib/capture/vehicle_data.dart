@@ -819,44 +819,32 @@ class _RowBuilder {
   }
 
   /// The predicted maximum charging power from the held samples, by the
-  /// same rule as the live estimate ([estimateChargePowerMax]); its age is
-  /// that of the oldest sample it was computed from.
+  /// same model as the live estimate
+  /// ([estimateChargePowerMaxKwFromEnergy]); its age is that of the oldest
+  /// sample it was computed from.
   VehicleDataRow chargePowerMax() {
     const label = 'Max. charging power (predicted)';
     const confidence = VehicleDataConfidence.estimate;
-    final raw = snapshot.samples[VehicleSignalIds.chargePowerMaxRaw];
+    const source = 'estimate from gateway 2AB8 and BMS 1E10';
     final energy = snapshot.samples[VehicleSignalIds.gatewayEnergy];
     final temp = snapshot.samples[VehicleSignalIds.batteryTemp];
     final energyWh = energy == null
         ? null
         : decodeStoredEnergyWh(energy.payload);
     final tempC = temp == null ? null : decodeBatteryTempC(temp.payload);
-    final estimate = estimateChargePowerMax(
-      bms06c7Payload: raw?.payload,
-      storedEnergyWh: energyWh,
-      batteryTempC: tempC,
-    );
-    if (estimate == null) {
-      return _unread(label, confidence, 'estimate from BMS 06C7');
-    }
-    final (source, inputs) = switch (estimate.source) {
-      ChargePowerMaxSource.bms06c7 => (
-        'estimate from BMS 06C7',
-        [(VehicleSignalIds.chargePowerMaxRaw, raw!.receivedAt)],
-      ),
-      ChargePowerMaxSource.energyTempModel => (
-        'estimate from gateway 2AB8 and BMS 1E10',
-        [
-          (VehicleSignalIds.gatewayEnergy, energy!.receivedAt),
-          (VehicleSignalIds.batteryTemp, temp!.receivedAt),
-        ],
-      ),
-    };
+    final kw = energyWh == null || tempC == null
+        ? null
+        : estimateChargePowerMaxKwFromEnergy(energyWh, tempC);
+    if (kw == null) return _unread(label, confidence, source);
+    final inputs = [
+      (VehicleSignalIds.gatewayEnergy, energy!.receivedAt),
+      (VehicleSignalIds.batteryTemp, temp!.receivedAt),
+    ];
     return VehicleDataRow(
       label: label,
       confidence: confidence,
       source: source,
-      valueText: '${estimate.kw} kW',
+      valueText: '$kw kW',
       receivedAt: _oldest(inputs),
       stale: _anyStale(inputs),
     );

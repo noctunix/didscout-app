@@ -38,7 +38,7 @@ class DecodedLiveState {
     required this.chargePowerReadAt,
     required this.socBms0319Percent,
     required this.socBms0340Percent,
-    required this.chargePowerMax,
+    required this.chargePowerMaxKw,
     required this.battery12v,
   });
 
@@ -65,7 +65,7 @@ class DecodedLiveState {
   final DateTime? chargePowerReadAt;
   final int? socBms0319Percent;
   final int? socBms0340Percent;
-  final ({int kw, ChargePowerMaxSource source})? chargePowerMax;
+  final int? chargePowerMaxKw;
 
   /// The 12 V battery state of the snapshot, however old.
   final ({Battery12vReading reading, DateTime at})? battery12v;
@@ -85,8 +85,7 @@ class DecodedLiveState {
     chargePowerKw: chargePowerKw,
     socBms0319Percent: socBms0319Percent,
     socBms0340Percent: socBms0340Percent,
-    chargePowerMaxEstimateKw: chargePowerMax?.kw,
-    chargePowerMaxSource: chargePowerMax?.source,
+    chargePowerMaxEstimateKw: chargePowerMaxKw,
     battery12v: battery12v,
     tyreValues: tyreValues,
   );
@@ -119,7 +118,6 @@ DecodedLiveState decodeLiveState(
   DateTime? chargePowerReadAt;
   int? socBms0319Percent;
   int? socBms0340Percent;
-  Uint8List? bms06c7Payload;
   DateTime? newSpeedReadAt;
   ({Battery12vReading reading, DateTime at})? battery12v;
   final samples = <LiveSample>[];
@@ -162,8 +160,6 @@ DecodedLiveState decodeLiveState(
       case VehicleSignalIds.soc0340:
         final soc = decodeBmsSocPercent0340(payload);
         socBms0340Percent = soc == null ? null : displaySocPercent(soc);
-      case VehicleSignalIds.chargePowerMaxRaw:
-        bms06c7Payload = payload;
       case battery12vSignalId:
         if (decodeBattery12v(payload) case final reading?) {
           battery12v = (reading: reading, at: receivedAt);
@@ -205,11 +201,9 @@ DecodedLiveState decodeLiveState(
     if (payload != null) accept(exchange.signalId, payload, receivedAt);
   }
 
-  final chargePowerMax = estimateChargePowerMax(
-    bms06c7Payload: bms06c7Payload,
-    storedEnergyWh: storedEnergyWh,
-    batteryTempC: batteryTempC,
-  );
+  final chargePowerMaxKw = storedEnergyWh != null && batteryTempC != null
+      ? estimateChargePowerMaxKwFromEnergy(storedEnergyWh!, batteryTempC!)
+      : null;
   return DecodedLiveState(
     samples: samples,
     speedReadAt: speedReadAt,
@@ -224,7 +218,7 @@ DecodedLiveState decodeLiveState(
     chargePowerReadAt: chargePowerReadAt,
     socBms0319Percent: socBms0319Percent,
     socBms0340Percent: socBms0340Percent,
-    chargePowerMax: chargePowerMax,
+    chargePowerMaxKw: chargePowerMaxKw,
     battery12v: battery12v,
   );
 }
