@@ -346,16 +346,31 @@ List<_RecurringRead> _discoveredReads(
 ];
 
 /// [AppSettings.surveyIntervalMs], stretched where needed so that
-/// [surveyReads] reads at that interval take at most
+/// [surveyReads] reads at that interval and [stableReads] reads at the
+/// longer of it and [stableDidIntervalMs] together take at most
 /// [_maxSurveyReadPercent] of the read time.
-int _surveyIntervalMs(AppSettings settings, int surveyReads) {
+int _surveyIntervalMs(
+  AppSettings settings, {
+  required int surveyReads,
+  required int stableReads,
+}) {
   final readCostMs = max(
     _minReadCostMs,
     1000 ~/ max(settings.maxReadsPerSecond, 1),
   );
-  final budgetedMs = (surveyReads * readCostMs * 100 / _maxSurveyReadPercent)
-      .ceil();
-  return max(settings.surveyIntervalMs, budgetedMs);
+  int budgetedMs(int reads, num percent) =>
+      (reads * readCostMs * 100 / percent).ceil();
+  final sharedMs = budgetedMs(surveyReads + stableReads, _maxSurveyReadPercent);
+  if (sharedMs >= stableDidIntervalMs) {
+    return max(settings.surveyIntervalMs, sharedMs);
+  }
+  // Below [stableDidIntervalMs] the stable reads keep their own interval
+  // and leave the rest of the share to the survey reads.
+  final stablePercent = stableReads * readCostMs * 100 / stableDidIntervalMs;
+  return max(
+    settings.surveyIntervalMs,
+    budgetedMs(surveyReads, _maxSurveyReadPercent - stablePercent),
+  );
 }
 
 ObdPlanMessage buildRecordingPlan(
@@ -490,7 +505,8 @@ ObdPlanMessage buildRecordingPlan(
   ];
   final surveyIntervalMs = _surveyIntervalMs(
     settings,
-    recurringReads.where((read) => read.atSurveyInterval).length,
+    surveyReads: recurringReads.where((read) => read.atSurveyInterval).length,
+    stableReads: recurringReads.where((read) => read.stable).length,
   );
 
   return ObdPlanMessage(

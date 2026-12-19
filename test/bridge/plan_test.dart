@@ -507,7 +507,7 @@ void main() {
 
     test('a plan with many survey reads stretches the survey interval, '
         'leaving fixed and stable reads alone', () {
-      // F187 is an identification DID and so stable: it does not count.
+      // F187 is an identification DID and so stable.
       final state = stateWith([...didsFrom(0x2000, 1000), 'F187']);
 
       final stretched = intervalsOf(
@@ -515,8 +515,9 @@ void main() {
       );
 
       // 1000 reads x 150 ms (one BLE read; 8 reads/s would allow 125 ms)
-      // may take 15 % of the read time.
-      const expectedSurveyMs = 1000000;
+      // may take what the stable read's 150 ms per 30 min leaves of 15 % of
+      // the read time: 150000 ms / (0.15 - 150 / 1800000), rounded up.
+      const expectedSurveyMs = 1000556;
       expect(stretched['ecus11-7B0_222000'], expectedSurveyMs);
       expect(stretched['ecus11-7B0_2223e7'], expectedSurveyMs);
       expect(stretched['ecus11-7B0_22f187'], stableDidIntervalMs);
@@ -544,9 +545,30 @@ void main() {
         discoveryState: stateWith([...didsFrom(0x2000, 5000), 'F187']),
       );
 
-      // 5000 reads x 150 ms / 0.15, past the stable interval's 30 min.
-      expect(intervalsOf(plan)['ecus11-7B0_222000'], 5000000);
-      expect(intervalsOf(plan)['ecus11-7B0_22f187'], 5000000);
+      // 5001 reads x 150 ms / 0.15, past the stable interval's 30 min.
+      expect(intervalsOf(plan)['ecus11-7B0_222000'], 5001000);
+      expect(intervalsOf(plan)['ecus11-7B0_22f187'], 5001000);
+    });
+
+    test('stable reads sharing a stretched survey interval count towards '
+        'the budget like any other read', () {
+      final stable = didsFrom(0x3000, 1500);
+      final state = stateWith([...didsFrom(0x2000, 1500), ...stable]);
+      for (final did in stable) {
+        state.ecus['ecus11-7B0']!.sampleStats[did] = DidSampleStats(
+          lastPayloadHash: 1,
+          stableSamples: stableSampleCount,
+          stableRecordings: stableRecordingCount,
+        );
+      }
+
+      final intervals = intervalsOf(
+        RecordingController.buildPlanForTesting(discoveryState: state),
+      );
+
+      // 3000 reads x 150 ms / 0.15.
+      expect(intervals['ecus11-7B0_222000'], 3000000);
+      expect(intervals['ecus11-7B0_223000'], 3000000);
     });
 
     test('a plan with few survey reads keeps the configured interval', () {
