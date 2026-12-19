@@ -588,6 +588,49 @@ void main() {
     });
   });
 
+  group('survey round start', () {
+    List<String> surveyOrder(int earlierRecordings) {
+      final state = DiscoveryState(
+        learnedRecordings: {
+          for (var i = 0; i < earlierRecordings; i++) 'recording-$i',
+        },
+      );
+      state.ecus['ecus11-7B0'] =
+          EcuInfo(requestHeader: '7B0', responseHeader: '7B8', protocol: 6)
+            ..discovered.addAll([
+              for (var did = 0x2000; did < 0x2000 + 1000; did++)
+                did.toRadixString(16).toUpperCase(),
+            ]);
+      return [
+        for (final step in RecordingController.buildPlanForTesting(
+          discoveryState: state,
+        ).steps)
+          if (step.signalId.startsWith('ecus11-7B0_')) step.signalId,
+      ];
+    }
+
+    test('the first recording reads the survey in plan order', () {
+      final order = surveyOrder(0);
+
+      expect(order, hasLength(1000));
+      expect(order.first, 'ecus11-7B0_222000');
+      expect(order.last, 'ecus11-7B0_2223e7');
+    });
+
+    test('each further recording starts 0.618 of the round further on and '
+        'wraps around', () {
+      final second = surveyOrder(1);
+      final third = surveyOrder(2);
+
+      // 0x2000 + 618 and, for 2 x 0.618 = 1.236, 0x2000 + 236.
+      expect(second.first, 'ecus11-7B0_22226a');
+      expect(second.last, 'ecus11-7B0_222269');
+      expect(third.first, 'ecus11-7B0_2220ec');
+      expect(second[1000 - 618], 'ecus11-7B0_222000');
+      expect(second.toSet(), surveyOrder(0).toSet());
+    });
+  });
+
   group('RecordingMode.scoutAndRecordKnown', () {
     test('omits discovered DIDs when keepSamplingFoundDids is off', () {
       final state = DiscoveryState();

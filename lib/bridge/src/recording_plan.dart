@@ -73,6 +73,11 @@ const int _minReadCostMs = 150;
 /// serves every due survey read, so what the survey gets discovery loses.
 const int _maxSurveyReadPercent = 15;
 
+/// How far, as a fraction of the survey round, each recording starts the
+/// round after the one before it: the fractional part of the golden ratio,
+/// which keeps the starts of any run of recordings evenly apart.
+const double _surveyStartStep = 0.6180339887498949;
+
 /// One planned ReadDataByIdentifier request carrying several of
 /// [bmsModuleId]'s fixed DIDs, which replaces their single-DID steps.
 class GroupedRead {
@@ -373,6 +378,20 @@ int _surveyIntervalMs(
   );
 }
 
+/// [reads] in the order of the recording after [recordingCount] earlier
+/// ones. Native starts the reads sharing an interval spread across it in
+/// plan order, so a recording shorter than the survey interval never gets
+/// to the reads at the end; each recording therefore starts the round
+/// [_surveyStartStep] further on.
+List<_RecurringRead> _fromSurveyStart(
+  List<_RecurringRead> reads,
+  int recordingCount,
+) {
+  final start = (reads.length * (recordingCount * _surveyStartStep % 1))
+      .floor();
+  return [...reads.skip(start), ...reads.take(start)];
+}
+
 ObdPlanMessage buildRecordingPlan(
   AppSettings settings,
   DiscoveryState discoveryState,
@@ -496,13 +515,13 @@ ObdPlanMessage buildRecordingPlan(
     ...fixedSignalIds,
     for (final read in knownReads) read.signalId,
   };
-  final recurringReads = [
+  final recurringReads = _fromSurveyStart([
     ...knownReads,
     // A gateway scan hit on a fixed module6 DID maps onto that step's
     // own signal id.
     for (final read in _discoveredReads(discoveredAdditions, settings))
       if (!knownSignalIds.contains(read.signalId)) read,
-  ];
+  ], discoveryState.learnedRecordings.length);
   final surveyIntervalMs = _surveyIntervalMs(
     settings,
     surveyReads: recurringReads.where((read) => read.atSurveyInterval).length,
