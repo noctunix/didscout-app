@@ -34,18 +34,17 @@ const int _battery12vIntervalMs = 60000;
 const String battery12vSignalId = VehicleSignalIds.battery12v;
 const String battery12vCommand = '222AF7';
 
-/// The tyre pressure monitor. The vehicle only updates its tyre data above
-/// about 25 km/h; below that the reads answer NO DATA. The ECU also only
-/// answers once it has not been addressed for about 100 s, and any access
-/// restarts that pause, so nothing but [tyresProbeSignalId] (every
-/// [_tyresProbeIntervalMs]) and, right after it was answered,
-/// [tyresFollowUps] may address it: an ECU that answered the probe
-/// stays reachable for a few seconds, one that did not answers nothing more
-/// in that visit. The follow-ups are priority one-shots for that reason;
-/// queued behind the discovery backlog they arrived 9-44 s late and found
-/// the ECU silent again.
+/// The tyre pressure monitor. It answers diagnostics only in windows: one
+/// opens for about one probe in five, at any speed, and closes once the
+/// ECU has not been addressed for about 1.5 s. A request it leaves
+/// unanswered keeps it silent for at least 40 s more. So nothing but
+/// [tyresProbeSignalId] (every [_tyresProbeIntervalMs]) addresses it until
+/// the probe is answered; then [tyresHoldCommands] keep the window open,
+/// each queued the moment the previous one answered, as priority
+/// one-shots: queued behind the discovery backlog they arrived 9-44 s late
+/// and found the ECU silent again.
 const String tyresModuleId = 'tyres';
-const String _tyresRequestHeader = '70B';
+const String tyresRequestHeader = '70B';
 const String tyresResponseHeader = '775';
 const int _tyresProbeIntervalMs = 120000;
 
@@ -59,18 +58,24 @@ const List<String> _tyresTiming = ['ATAT0', 'ATST7D'];
 const String tyresProbeSignalId = VehicleSignalIds.tyreProbe;
 const String tyresProbeCommand = '2218A0';
 
-/// The other sensor slots' reads queued once the probe answered, by signal
-/// id.
-const Map<String, String> tyresFollowUps = {
-  'tyres_2218a1': '2218A1',
-  'tyres_2218a2': '2218A2',
-  'tyres_2218a3': '2218A3',
+/// Module id of the reads that hold a tyre window open: the tyre ECU's
+/// headers without [_tyresTiming]. Inside a window it answers within about
+/// 40 ms, and the probe's timing would add 500 ms to every read.
+const String tyresHoldModuleId = 'tyresHold';
+
+/// The four sensor slots' reads that hold a tyre window open, by signal id,
+/// in the order they take turns.
+const Map<String, String> tyresHoldCommands = {
+  'tyresHold_2218a1': '2218A1',
+  'tyresHold_2218a2': '2218A2',
+  'tyresHold_2218a3': '2218A3',
+  'tyresHold_2218a0': '2218A0',
 };
 
 /// Every tyre read's command by signal id.
 const Map<String, String> tyresCommands = {
   tyresProbeSignalId: tyresProbeCommand,
-  ...tyresFollowUps,
+  ...tyresHoldCommands,
 };
 
 /// Added to [AppSettings.readTimeoutMs] for [bmsModuleId]'s own read
@@ -392,10 +397,21 @@ ObdModuleMessage tyresModule() => ObdModuleMessage(
   setup: [
     ...buildModuleSetupCommands(
       protocol: ObdProtocol.elevenBitCan,
-      requestHeader: _tyresRequestHeader,
+      requestHeader: tyresRequestHeader,
       responseHeader: tyresResponseHeader,
     ),
     ..._tyresTiming,
   ],
+  exemptFromQuietBackoff: true,
+);
+
+ObdModuleMessage tyresHoldModule() => ObdModuleMessage(
+  moduleId: tyresHoldModuleId,
+  protocol: ObdProtocol.elevenBitCan.wireValue,
+  setup: buildModuleSetupCommands(
+    protocol: ObdProtocol.elevenBitCan,
+    requestHeader: tyresRequestHeader,
+    responseHeader: tyresResponseHeader,
+  ),
   exemptFromQuietBackoff: true,
 );
