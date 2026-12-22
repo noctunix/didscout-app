@@ -71,8 +71,7 @@ typedef EcuDidRead = ({
 /// The found DIDs [discoveredPlanAdditions] plans for the ECUs in [state]
 /// addressed by one of [requestHeaders], minus the stable ones
 /// ([DiscoveredEcuPlan.stableDids]), in that same order. Leaves out an ECU
-/// [ecuReadable] rejects; never yields one of the [vinDids] or the
-/// [serialNumberDid].
+/// [ecuReadable] rejects; never yields a DID [isUnreadableDid] names.
 List<EcuDidRead> phaseFocusReads(
   DiscoveryState state,
   Set<String> requestHeaders, {
@@ -87,9 +86,7 @@ List<EcuDidRead> phaseFocusReads(
           now: now,
         ))
       for (final did in ecu.dids)
-        if (!ecu.stableDids.contains(did) &&
-            !vinDids.contains(did) &&
-            did != serialNumberDid)
+        if (!ecu.stableDids.contains(did) && !isUnreadableDid(did))
           (
             ecuId: ecu.moduleId,
             requestHeader: ecu.requestHeader,

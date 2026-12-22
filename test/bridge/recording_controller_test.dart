@@ -16,6 +16,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:obdbridge/obdbridge.dart';
 // `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
 // test needs it anyway, to build a fake in place of the real native channel.
+import 'package:didscout_app/bridge/src/recording_signals.dart'
+    show finSignalId;
 import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
@@ -139,8 +141,12 @@ class _FakeNativeObdApi extends NativeObdApi {
   }
 
   /// Every module/step batch handed to [enqueueOneShot], whatever it
-  /// answered.
+  /// answered, except the recording's own identification-number read,
+  /// which [finReads] counts instead.
   final List<(List<ObdModuleMessage>, List<ObdStepMessage>)> enqueued = [];
+
+  /// The identification-number reads [enqueueOneShot] was asked for.
+  final List<ObdStepMessage> finReads = [];
 
   /// When set, [enqueueOneShot] waits for it before answering -- holds an
   /// enqueue in flight for as long as a test needs.
@@ -151,6 +157,10 @@ class _FakeNativeObdApi extends NativeObdApi {
     List<ObdModuleMessage> modules,
     List<ObdStepMessage> steps,
   ) async {
+    if (steps.length == 1 && steps.single.signalId == finSignalId) {
+      finReads.add(steps.single);
+      return enqueueResult;
+    }
     enqueued.add((modules, steps));
     final gate = enqueueGate;
     if (gate != null) await gate.future;
@@ -796,6 +806,35 @@ void main() {
       await controller.start();
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
+
+    test('the identification-number DID of the gateway is read once per '
+        'recording, as a priority one-shot', () async {
+      fakeNative.liveStateResult = liveState();
+      await startAndPoll();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final step = fakeNative.finReads.single;
+      expect(step.signalId, 'module6_222c55');
+      expect(step.moduleId, 'module6');
+      expect(step.command, '222C55');
+      expect(step.priority, isTrue);
+      expect(fakeNative.enqueued, isEmpty);
+    });
+
+    test('a refused identification-number read is tried again on the next '
+        'tick', () async {
+      fakeNative.liveStateResult = liveState();
+      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.queueFull;
+      await startAndPoll();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(fakeNative.finReads.length, greaterThan(1));
+
+      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.accepted;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final accepted = fakeNative.finReads.length;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(fakeNative.finReads.length, accepted);
+    });
 
     test('a value received within 2.5 planned intervals is decoded', () async {
       // Speed every 20 s (the default), energy every 15 s, outside temp.

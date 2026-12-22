@@ -24,7 +24,8 @@ import '../discovery/probe.dart'
         ProbeOverflow,
         ProbeResult,
         ProbeTimeout,
-        ReadExecutorRejection;
+        ReadExecutorRejection,
+        SubmitRejectionReason;
 import '../discovery/profile_export.dart';
 import '../discovery/scout_status.dart';
 import '../discovery/testplan_check.dart';
@@ -308,6 +309,25 @@ class RecordingController extends ChangeNotifier {
   DidSnapshot _experimentBefore = const {};
   DidSnapshot _experimentAfter = const {};
 
+  /// Signal ids of the toggle series round in flight that have not
+  /// returned yet.
+  Set<String> _seriesPending = {};
+
+  /// When the round in flight counts as complete even with reads
+  /// unanswered.
+  DateTime? _seriesDeadline;
+
+  /// Whether a round's submit call has not returned yet.
+  bool _seriesQueuing = false;
+
+  /// Rounds completed and switches tapped in the current toggle series.
+  int _seriesRounds = 0;
+  int _seriesToggles = 0;
+
+  /// Whether this recording's one read of the vehicle identification
+  /// number was accepted by the bridge.
+  bool _finReadQueued = false;
+
   /// The guided experiment run of this recording, in progress or last
   /// finished; null before one was started or once dismissed.
   ExperimentRun? get experimentRun => _experimentRun;
@@ -315,8 +335,12 @@ class RecordingController extends ChangeNotifier {
   bool get _experimentActive => switch (_experimentRun) {
     ExperimentCapturing() ||
     ExperimentAwaitingAction() ||
-    ExperimentAwaitingUndo() => true,
-    ExperimentDone() || ExperimentFailed() || null => false,
+    ExperimentAwaitingUndo() ||
+    ExperimentWatching() => true,
+    ExperimentDone() ||
+    ExperimentSeriesDone() ||
+    ExperimentFailed() ||
+    null => false,
   };
 
   /// Snapshot for the recording page's "Scouting" card -- null whenever
@@ -687,6 +711,10 @@ class RecordingController extends ChangeNotifier {
         .where((suggestion) => suggestion.id == id)
         .firstOrNull;
     if (experiment == null) return;
+    if (experiment.isSeries) {
+      _startSeries(experiment, state);
+      return;
+    }
     final now = _now();
     _experimentReads = experimentReads(
       state,
@@ -731,6 +759,123 @@ class RecordingController extends ChangeNotifier {
       return;
     }
     unawaited(_beginExperimentCapture(experiment, stage));
+  }
+
+  /// Starts the toggle series [experiment]: records its `before` marker and
+  /// reads its [Experiment.watch] DIDs round after round, ahead of
+  /// everything else, until the owner finishes or cancels. Fails the run
+  /// when none of the DIDs has been found on an ECU that can be read now.
+  void _startSeries(Experiment experiment, DiscoveryState state) {
+    final now = _now();
+    _experimentReads = seriesReads(
+      state,
+      experiment,
+      stationary: _isStationary(now),
+      now: now,
+    );
+    if (_experimentReads.isEmpty) {
+      _experimentRun = ExperimentFailed(experiment, ExperimentFailure.noAnswer);
+      notifyListeners();
+      return;
+    }
+    _seriesPending = {};
+    _seriesDeadline = null;
+    _seriesRounds = 0;
+    _seriesToggles = 0;
+    _addExperimentStep(experiment.id, ExperimentStep.before);
+    _experimentRun = ExperimentWatching(experiment, toggles: 0, rounds: 0);
+    notifyListeners();
+    unawaited(_queueSeriesRound());
+  }
+
+  /// The owner switched the thing under test: records a `toggle` marker at
+  /// this moment. A no-op unless a toggle series is running.
+  void toggleExperiment() {
+    if (_experimentRun case ExperimentWatching(:final experiment)) {
+      _seriesToggles++;
+      _addExperimentStep(experiment.id, ExperimentStep.toggle);
+      _experimentRun = ExperimentWatching(
+        experiment,
+        toggles: _seriesToggles,
+        rounds: _seriesRounds,
+      );
+      notifyListeners();
+    }
+  }
+
+  /// Ends the toggle series with a `finish` marker and counts the
+  /// experiment as completed. A no-op unless a toggle series is running
+  /// with at least [minSeriesToggles] switches.
+  void finishExperiment() {
+    if (_experimentRun case ExperimentWatching(
+      :final experiment,
+      :final toggles,
+    ) when toggles >= minSeriesToggles) {
+      _seriesPending = {};
+      _addExperimentStep(experiment.id, ExperimentStep.finish);
+      _discoveryState?.experimentCompletions.update(
+        experiment.id,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+      _experimentRun = ExperimentSeriesDone(
+        experiment,
+        toggles: toggles,
+        rounds: _seriesRounds,
+      );
+      notifyListeners();
+    }
+  }
+
+  /// Queues one round of the running series' reads as priority one-shots,
+  /// unless one is in flight. A round the bridge finds too full is left to
+  /// the next supervision tick; any other rejection ends the run.
+  Future<void> _queueSeriesRound() async {
+    final executor = _discoveryExecutor;
+    if (executor == null ||
+        _experimentRun is! ExperimentWatching ||
+        _seriesPending.isNotEmpty ||
+        _seriesQueuing) {
+      return;
+    }
+    final (modules, steps) = probeBatch(_experimentReads);
+    _seriesPending = {for (final step in steps) step.signalId};
+    _seriesDeadline = _now().add(
+      defaultBatchDeadlineBase + defaultBatchDeadlinePerStep * steps.length,
+    );
+    _seriesQueuing = true;
+    try {
+      await executor.submit(modules, steps, priority: true);
+    } on ReadExecutorRejection catch (rejection) {
+      _seriesPending = {};
+      if (rejection.reason != SubmitRejectionReason.queueFull &&
+          _experimentRun is ExperimentWatching) {
+        _failExperiment(ExperimentFailure.rejected);
+      }
+    } finally {
+      _seriesQueuing = false;
+    }
+  }
+
+  /// Takes [result] if the series round in flight waits for it; the round
+  /// ends with its last read and the next one is queued at once.
+  bool _claimSeriesResult(ProbeResult result) {
+    if (!_seriesPending.remove(result.signalId)) return false;
+    if (_seriesPending.isEmpty) _finishSeriesRound();
+    return true;
+  }
+
+  void _finishSeriesRound() {
+    if (_experimentRun case ExperimentWatching(:final experiment)) {
+      _seriesRounds++;
+      _experimentRun = ExperimentWatching(
+        experiment,
+        toggles: _seriesToggles,
+        rounds: _seriesRounds,
+      );
+      notifyListeners();
+      unawaited(_queueSeriesRound());
+    }
   }
 
   /// Abandons the experiment run in progress, recording its `cancelled`
@@ -938,6 +1083,7 @@ class RecordingController extends ChangeNotifier {
     final run = _experimentRun;
     if (run == null || !_experimentActive) return;
     _experimentCapture = null;
+    _seriesPending = {};
     _experimentBefore = const {};
     _experimentAfter = const {};
     _forgetFocusPayloads(_experimentReads);
@@ -963,6 +1109,14 @@ class RecordingController extends ChangeNotifier {
     final capture = _experimentCapture;
     if (capture != null && !now.isBefore(capture.deadline)) {
       _finishExperimentCapture();
+    }
+    if (_experimentRun is ExperimentWatching) {
+      if (_seriesPending.isEmpty) {
+        unawaited(_queueSeriesRound());
+      } else if (!now.isBefore(_seriesDeadline!)) {
+        _seriesPending = {};
+        _finishSeriesRound();
+      }
     }
   }
 
@@ -1359,6 +1513,7 @@ class RecordingController extends ChangeNotifier {
   void _stopTicking() {
     _tickTimer?.cancel();
     _tickTimer = null;
+    _finReadQueued = false;
     _tyreWatchTimer?.cancel();
     _tyreWatchTimer = null;
     _liveInfo = LiveVehicleInfo.empty;
@@ -1411,7 +1566,36 @@ class RecordingController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Queues the recording's one read of the vehicle identification number
+  /// from the gateway, as a priority one-shot; the reply is kept in the
+  /// recording's buffer like any other and nowhere else. Tried again on
+  /// every tick until the bridge accepts it.
+  Future<void> _readFinOnce() async {
+    _finReadQueued = true;
+    var accepted = false;
+    try {
+      accepted =
+          await _bridge.enqueueOneShot(const [], [
+            ObdStepMessage(
+              signalId: finSignalId,
+              moduleId: 'module6',
+              command: finCommand,
+              responseHeader: module6ResponseHeader,
+              intervalMs: 0,
+              priority: true,
+            ),
+          ]) ==
+          ObdOneShotEnqueueResultMessage.accepted;
+    } catch (_) {
+      // No link or no recording yet: the next tick tries again.
+    }
+    if (!accepted) _finReadQueued = false;
+  }
+
   void _handleOneShotResult(ObdSignalExchangeMessage result) {
+    if (result.signalId == finSignalId) {
+      return;
+    }
     if (tyresHoldCommands.containsKey(result.signalId)) {
       _handleTyreHoldResult(result);
     } else if (result.signalId == battery12vSignalId &&
@@ -1660,7 +1844,9 @@ class RecordingController extends ChangeNotifier {
       // catalogue is unique to it, so it subscribes to `executor.results`
       // directly instead, the same way `DiscoveryEngine` does.
       claimResult: (result) =>
-          _claimFocusResult(result) || _claimExperimentResult(result),
+          _claimFocusResult(result) ||
+          _claimExperimentResult(result) ||
+          _claimSeriesResult(result),
     );
     _discoveryExecutor = executor;
     _sessionDiscoveryHits = 0;
@@ -1924,6 +2110,7 @@ class RecordingController extends ChangeNotifier {
   }
 
   Future<void> _tick() async {
+    if (!_finReadQueued) unawaited(_readFinOnce());
     await _pollLiveState();
     await _pollConnectionStatus();
     if (_chargeReminder.checkDue()) {

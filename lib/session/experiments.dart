@@ -21,6 +21,7 @@ class Experiment {
     required this.phases,
     required this.targetHeaders,
     this.followUp,
+    this.watch = const [],
   });
 
   /// Stable id recorded in [ExperimentMarker.id]; never renamed, another
@@ -46,7 +47,24 @@ class Experiment {
   /// The display value to ask the owner for once the run is done, if the
   /// action changes one.
   final ReadingQuantity? followUp;
+
+  /// The DIDs a toggle series reads over and over while the owner switches
+  /// the thing under test back and forth; empty for an experiment that
+  /// compares one capture before the action with one after it.
+  final List<({String header, String did})> watch;
+
+  /// Whether this is a toggle series: the owner switches the thing under
+  /// test several times, tapping each switch, while [watch] is read
+  /// continuously; the run reports no changes itself, the log is analysed
+  /// offline against the recorded `toggle` markers.
+  bool get isSeries => watch.isNotEmpty;
 }
+
+/// Fewest switches a toggle series needs before the owner may finish it.
+const int minSeriesToggles = 2;
+
+/// How many switches a toggle series asks the owner for.
+const int suggestedSeriesToggles = 6;
 
 // Only manually confirmed phases: the automatic stand phase also starts at
 // a red light, where no experiment may ask the driver to act.
@@ -127,10 +145,37 @@ const List<Experiment> experimentCatalog = [
   Experiment(
     id: 'climate-ac',
     title: 'A/C',
-    instruction: 'Switch the A/C off, or on if it is off.',
-    undoInstruction: 'Switch the A/C back the way it was.',
-    phases: _parkedOrCharging,
-    targetHeaders: ['767'],
+    instruction:
+        'Switch the A/C on and off, about $suggestedSeriesToggles times in '
+        'all, 20 s or more apart, and tap Toggled the moment you press the '
+        'button. Start with the car parked and not charging.',
+    undoInstruction: 'Leave the A/C the way it was when you started.',
+    phases: _parked,
+    targetHeaders: ['767', '742', '17FC007B'],
+    watch: [
+      // Climate: the status DIDs that moved in the earlier A/C runs.
+      (header: '767', did: '06D1'),
+      (header: '767', did: '0701'),
+      (header: '767', did: '0702'),
+      (header: '767', did: '0731'),
+      (header: '767', did: '07A1'),
+      (header: '767', did: '07A2'),
+      (header: '767', did: '013E'),
+      (header: '767', did: '0173'),
+      (header: '767', did: '01A2'),
+      (header: '767', did: '01A3'),
+      (header: '767', did: '0310'),
+      (header: '767', did: '018B'),
+      (header: '767', did: '018F'),
+      (header: '767', did: '0190'),
+      (header: '767', did: '0191'),
+      // Thermal management.
+      (header: '742', did: '013D'),
+      (header: '742', did: '0191'),
+      // Charge counter and pack voltage: the compressor's current.
+      (header: '17FC007B', did: '0588'),
+      (header: '17FC007B', did: '2710'),
+    ],
   ),
   Experiment(
     id: 'climate-fan',
@@ -354,8 +399,8 @@ const int maxExperimentReads = 150;
 /// DIDs sorted, cut off after [maxExperimentReads] reads.
 ///
 /// Leaves out an ECU without a known responder and one [ecuReadable]
-/// rejects at [now] given [stationary]; never yields one of the [vinDids]
-/// or the [serialNumberDid].
+/// rejects at [now] given [stationary]; never yields a DID
+/// [isUnreadableDid] names.
 List<EcuDidRead> experimentReads(
   DiscoveryState state,
   Experiment experiment, {
@@ -380,7 +425,7 @@ List<EcuDidRead> experimentReads(
     final dids = {
       for (final did in ecu.discovered) did.toUpperCase(),
       ...?profileDids[ecuId],
-    }.where((did) => !vinDids.contains(did) && did != serialNumberDid);
+    }.where((did) => !isUnreadableDid(did));
     for (final did in dids.toList()..sort()) {
       if (reads.length == maxExperimentReads) {
         return reads;
@@ -391,6 +436,45 @@ List<EcuDidRead> experimentReads(
         responseHeader: responseHeader,
         protocol: ecu.protocol,
         did: did,
+      ));
+    }
+  }
+  return reads;
+}
+
+/// The reads of a toggle series [experiment]: its [Experiment.watch] DIDs
+/// that [state] has found on an ECU with a known responder, in watch order
+/// so that the DIDs of one ECU stay together. Leaves out an ECU
+/// [ecuReadable] rejects at [now] given [stationary], and never yields a
+/// DID [isUnreadableDid] names.
+List<EcuDidRead> seriesReads(
+  DiscoveryState state,
+  Experiment experiment, {
+  required bool stationary,
+  required DateTime now,
+}) {
+  final reads = <EcuDidRead>[];
+  for (final (:header, :did) in experiment.watch) {
+    final upperDid = did.toUpperCase();
+    if (isUnreadableDid(upperDid)) {
+      continue;
+    }
+    for (final MapEntry(key: ecuId, value: ecu) in state.ecus.entries) {
+      final responseHeader = ecu.responseHeader;
+      if (responseHeader == null ||
+          ecu.requestHeader != header ||
+          !ecu.discovered
+              .map((found) => found.toUpperCase())
+              .contains(upperDid) ||
+          !ecuReadable(ecu, stationary: stationary, now: now)) {
+        continue;
+      }
+      reads.add((
+        ecuId: ecuId,
+        requestHeader: header,
+        responseHeader: responseHeader,
+        protocol: ecu.protocol,
+        did: upperDid,
       ));
     }
   }
@@ -435,6 +519,33 @@ class ExperimentAwaitingAction extends ExperimentRun {
 /// The after reads are in; the owner is asked to undo the action.
 class ExperimentAwaitingUndo extends ExperimentRun {
   const ExperimentAwaitingUndo(super.experiment);
+}
+
+/// A toggle series is running: its [Experiment.watch] DIDs are being read
+/// over and over while the owner switches the thing under test, tapping
+/// each switch; [toggles] taps so far, [rounds] reads of the whole set.
+class ExperimentWatching extends ExperimentRun {
+  const ExperimentWatching(
+    super.experiment, {
+    required this.toggles,
+    required this.rounds,
+  });
+
+  final int toggles;
+  final int rounds;
+}
+
+/// A toggle series ended with [toggles] taps over [rounds] reads of the
+/// watched set; what changed is read from the log offline.
+class ExperimentSeriesDone extends ExperimentRun {
+  const ExperimentSeriesDone(
+    super.experiment, {
+    required this.toggles,
+    required this.rounds,
+  });
+
+  final int toggles;
+  final int rounds;
 }
 
 /// All three captures are in; [changes] as [experimentChanges] reports

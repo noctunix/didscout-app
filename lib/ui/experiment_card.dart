@@ -89,6 +89,8 @@ class ExperimentCard extends StatelessWidget {
                 run.experiment.undoInstruction,
                 controller.confirmExperimentUndo,
               ),
+              final ExperimentWatching run => _watching(context, run),
+              final ExperimentSeriesDone run => _seriesDone(context, run),
               final ExperimentDone run => _done(context, run),
               final ExperimentFailed run => _failed(run),
             },
@@ -180,6 +182,70 @@ class ExperimentCard extends StatelessWidget {
           child: const Text('Cancel'),
         ),
       ],
+    ),
+  ];
+
+  /// A running toggle series: the owner switches and taps [Toggled] at each
+  /// switch; Cancel sits at the far end so a double tap on Toggled cannot
+  /// abandon the run.
+  List<Widget> _watching(BuildContext context, ExperimentWatching run) {
+    final textTheme = Theme.of(context).textTheme;
+    return [
+      Text(run.experiment.title, style: textTheme.titleSmall),
+      const SizedBox(height: 4),
+      Semantics(
+        liveRegion: true,
+        child: Text(run.experiment.instruction, style: textTheme.bodyLarge),
+      ),
+      const SizedBox(height: 8),
+      Text(
+        '${run.toggles} of $suggestedSeriesToggles switches tapped'
+        ' · ${run.rounds} read rounds',
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          Expanded(
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(56),
+              ),
+              onPressed: controller.toggleExperiment,
+              child: const Text('Toggled'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonal(
+            onPressed: run.toggles >= minSeriesToggles
+                ? controller.finishExperiment
+                : null,
+            child: const Text('Finish'),
+          ),
+        ],
+      ),
+      Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: TextButton(
+          onPressed: controller.cancelExperiment,
+          child: const Text('Cancel'),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _seriesDone(BuildContext context, ExperimentSeriesDone run) => [
+    Text(run.experiment.title, style: Theme.of(context).textTheme.titleSmall),
+    const SizedBox(height: 4),
+    Text(
+      '${run.toggles} switches over ${run.rounds} read rounds recorded; '
+      'the changes show up in the log analysis.',
+    ),
+    Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: TextButton(
+        onPressed: controller.dismissExperiment,
+        child: const Text('Close'),
+      ),
     ),
   ];
 

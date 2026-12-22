@@ -605,8 +605,7 @@ class DiscoveryEngine {
         ecu.discovered
             .where(
               (did) =>
-                  !vinDids.contains(did) &&
-                  did != serialNumberDid &&
+                  !isUnreadableDid(did) &&
                   !ecu.slow.contains(did) &&
                   !ecu.oversized.contains(did) &&
                   !ecu.conditional.contains(did),

@@ -5,6 +5,7 @@
 library;
 
 import '../bridge/vag_ppe_plan_data.dart';
+import 'did_order.dart';
 import 'did_stability.dart';
 import 'discovery_state.dart';
 
@@ -105,7 +106,7 @@ List<DiscoveredEcuPlan> discoveredPlanAdditions(DiscoveryState state) {
     final newDids =
         ecu.discovered
             .map((did) => did.toUpperCase())
-            .where((did) => !knownDids.contains(did))
+            .where((did) => !knownDids.contains(did) && !isUnreadableDid(did))
             .toList()
           ..sort();
     if (newDids.isEmpty) continue;

@@ -83,12 +83,18 @@ class BridgeReadExecutor implements ReadExecutor {
     _queueDepth = oneShotQueueDepth;
   }
 
+  /// Queues [steps]; with [priority] they jump ahead of the queued
+  /// one-shots and the recurring plan's reads.
   @override
-  Future<void> submit(List<ProbeModule> modules, List<ProbeStep> steps) async {
+  Future<void> submit(
+    List<ProbeModule> modules,
+    List<ProbeStep> steps, {
+    bool priority = false,
+  }) async {
     if (steps.isEmpty) return;
     final result = await _bridge.enqueueOneShot(
       [for (final module in modules) _toBridgeModule(module)],
-      [for (final step in steps) _toBridgeStep(step)],
+      [for (final step in steps) _toBridgeStep(step, priority: priority)],
     );
     if (result != ObdOneShotEnqueueResultMessage.accepted) {
       throw BridgeReadExecutorException(result);
@@ -158,12 +164,16 @@ class BridgeReadExecutor implements ReadExecutor {
   /// poller never validates against it (this app's own ISO-TP parser does
   /// that, in [_toProbeResult]) -- so a step whose module's responder isn't
   /// known yet (an inventory sweep) can safely leave it blank.
-  static ObdStepMessage _toBridgeStep(ProbeStep step) => ObdStepMessage(
+  static ObdStepMessage _toBridgeStep(
+    ProbeStep step, {
+    required bool priority,
+  }) => ObdStepMessage(
     signalId: step.signalId,
     moduleId: moduleIdOf(step.signalId),
     command: step.command,
     responseHeader: '',
     intervalMs: 0,
+    priority: priority,
   );
 }
 

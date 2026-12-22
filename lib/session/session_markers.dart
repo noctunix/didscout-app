@@ -10,7 +10,20 @@ enum MarkerPhase { drive, charge, stand, park }
 /// "Done" and the "after" reads start, the owner is shown how to undo the
 /// action, the owner tapped "Done" and the "undone" reads start, or the
 /// run failed before its result.
-enum ExperimentStep { before, action, after, undo, undone, cancelled }
+///
+/// A toggle series run ([Experiment.isSeries]) records [before] when its
+/// dense reads start, one [toggle] each time the owner switches the thing
+/// under test, and [finish] when the owner ends it.
+enum ExperimentStep {
+  before,
+  action,
+  after,
+  undo,
+  undone,
+  cancelled,
+  toggle,
+  finish,
+}
 
 /// Why an experiment run ended without a result; the name is what an
 /// [ExperimentMarker] records as its `reason`.

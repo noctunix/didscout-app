@@ -9,6 +9,23 @@ const Set<String> vinDids = {'F190', 'F802'};
 /// a VIN, but carries the same privacy weight).
 const String serialNumberDid = 'F18C';
 
+/// DIDs that carry the vehicle identification number although they are not
+/// a standard VIN DID: `2C55` on nearly every ECU, `0232` on the gateway,
+/// `04E0` and `0911` on the HCP1. Discovery, the survey, focus samples and
+/// experiments leave them alone; the one read of the number a recording
+/// makes is [finDid] on the gateway.
+const Set<String> vinCarryingDids = {'2C55', '0232', '04E0', '0911'};
+
+/// The DID the recording reads once, on the gateway, for the number.
+const String finDid = '2C55';
+
+/// Whether [did] (4 upper-case hex digits) is one no generic read may
+/// request: a VIN DID, the serial number or a [vinCarryingDids] member.
+bool isUnreadableDid(String did) =>
+    vinDids.contains(did) ||
+    did == serialNumberDid ||
+    vinCarryingDids.contains(did);
+
 /// A module's own profile `discover` ranges are scanned first; these are
 /// the standardized ranges most likely to answer next.
 const List<(int, int)> discoveryPriorityRanges = [
@@ -70,8 +87,8 @@ const List<(int, int)> discoveryExcludedRanges = [
 
 const (int, int) discoveryFullRange = (0x0000, 0xFFFF);
 
-/// Builds a DID order from [ranges] in order -- skipping [vinDids],
-/// [serialNumberDid], and [discoveryExcludedRanges], and never visiting the
+/// Builds a DID order from [ranges] in order -- skipping the DIDs
+/// [isUnreadableDid] names and [discoveryExcludedRanges], and never visiting the
 /// same DID twice even if it falls in more than one range.
 List<int> _didOrderFrom(Iterable<(int, int)> ranges) {
   final ordered = <int>[];
@@ -83,7 +100,7 @@ List<int> _didOrderFrom(Iterable<(int, int)> ranges) {
         continue;
       }
       final hex = did.toRadixString(16).toUpperCase().padLeft(4, '0');
-      if (vinDids.contains(hex) || hex == serialNumberDid) {
+      if (isUnreadableDid(hex)) {
         continue;
       }
       if (discoveryExcludedRanges.any(

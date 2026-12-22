@@ -9,6 +9,7 @@ import 'dart:math' show max, min;
 import 'package:obdbridge/obdbridge.dart';
 
 import '../../capture/grouped_reads.dart';
+import '../../discovery/did_order.dart' show isUnreadableDid;
 import '../../discovery/did_stability.dart';
 import '../../discovery/discovery_engine.dart' show maxDidsPerGroupedRead;
 import '../../discovery/discovery_plan.dart';
@@ -279,15 +280,16 @@ List<ObdModuleMessage> _knownDidModules() => [
 List<_RecurringRead> _knownDidReads() => [
   for (final spec in vagPpeModules)
     for (final did in spec.dids)
-      _RecurringRead(
-        signalId: '${_planModuleId(spec)}_22${did.did.toLowerCase()}',
-        moduleId: _planModuleId(spec),
-        command: '22${did.did}',
-        responseHeader: spec.response,
-        ownIntervalMs: did.intervalMs == _generatedSurveyIntervalMs
-            ? null
-            : did.intervalMs,
-      ),
+      if (!isUnreadableDid(did.did.toUpperCase()))
+        _RecurringRead(
+          signalId: '${_planModuleId(spec)}_22${did.did.toLowerCase()}',
+          moduleId: _planModuleId(spec),
+          command: '22${did.did}',
+          responseHeader: spec.response,
+          ownIntervalMs: did.intervalMs == _generatedSurveyIntervalMs
+              ? null
+              : did.intervalMs,
+        ),
 ];
 
 /// The effective plan module id for a [DiscoveredEcuPlan] found by

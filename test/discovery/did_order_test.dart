@@ -2,6 +2,33 @@ import 'package:didscout_app/discovery/did_order.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  group('isUnreadableDid', () {
+    test('names the VIN DIDs, the serial number and the DIDs that carry '
+        'the number', () {
+      for (final did in [
+        'F190',
+        'F802',
+        'F18C',
+        '2C55',
+        '0232',
+        '04E0',
+        '0911',
+      ]) {
+        expect(isUnreadableDid(did), isTrue, reason: did);
+      }
+      for (final did in ['F187', '2C56', '0311', '2AB6']) {
+        expect(isUnreadableDid(did), isFalse, reason: did);
+      }
+    });
+
+    test('the discovery sweep never visits them', () {
+      final order = discoveryDidOrder([]);
+      for (final did in vinCarryingDids) {
+        expect(order, isNot(contains(int.parse(did, radix: 16))), reason: did);
+      }
+    });
+  });
+
   group('discoveryDidOrder', () {
     test('profile ranges come first, in the order given', () {
       final order = discoveryDidOrder([(0x3000, 0x3002)]);
@@ -48,12 +75,14 @@ void main() {
     test('covers the full DID space exactly once, minus exclusions', () {
       final order = discoveryDidOrder([]);
       // F802 already falls inside the F800-F8FF exclusion range, so it
-      // doesn't add to the count on top of it; F190 and F18C don't.
+      // doesn't add to the count on top of it; F190, F18C and the DIDs
+      // that carry the vehicle number (2C55, 0232, 04E0, 0911) don't.
       final excludedCount =
           (0xF5FF - 0xF400 + 1) +
           (0xF8FF - 0xF800 + 1) +
           1 /* F190 */ +
-          1 /* F18C */;
+          1 /* F18C */ +
+          vinCarryingDids.length;
       expect(order.length, 0x10000 - excludedCount);
     });
   });

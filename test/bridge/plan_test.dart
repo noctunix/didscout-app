@@ -2,6 +2,7 @@ import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/bridge/recording_controller.dart';
 import 'package:didscout_app/bridge/vag_ppe_plan_data.dart';
 import 'package:didscout_app/capture/vehicle_data.dart';
+import 'package:didscout_app/discovery/did_order.dart';
 import 'package:didscout_app/discovery/did_stability.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/settings/app_settings.dart';
@@ -17,7 +18,7 @@ void main() {
   final filter = GuardedCommandFilter(DidscoutPolicy());
 
   test('every known profile DID is read, plus the base signals', () {
-    final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
+    final known = _readableProfileDids();
     // Speed, energy, range, odometer, outside temp., charging power,
     // battery temp., the tyre probe, the BMS's 06C7/06C8/0319/0340/0588/
     // 271D, plus 22F449/22F442; none of them is also a profile DID.
@@ -539,14 +540,31 @@ void main() {
       expect(intervalsOf(plan)['ecus11-7B0_222000'], 3333334);
     });
 
+    test(
+      'a discovered DID that carries the vehicle number is never planned',
+      () {
+        final plan = RecordingController.buildPlanForTesting(
+          discoveryState: stateWith(['2C55', '2C56', '0232', 'F190']),
+        );
+
+        expect(
+          {
+            for (final step in plan.steps)
+              if (step.moduleId == 'ecus11-7B0') step.signalId,
+          },
+          {'ecus11-7B0_222c56'},
+        );
+      },
+    );
+
     test('a stable DID never drops below the stable interval, and follows '
         'a survey interval stretched beyond it', () {
       final plan = RecordingController.buildPlanForTesting(
-        discoveryState: stateWith([...didsFrom(0x2000, 5000), 'F187']),
+        discoveryState: stateWith([...didsFrom(0x4000, 5000), 'F187']),
       );
 
       // 5001 reads x 150 ms / 0.15, past the stable interval's 30 min.
-      expect(intervalsOf(plan)['ecus11-7B0_222000'], 5001000);
+      expect(intervalsOf(plan)['ecus11-7B0_224000'], 5001000);
       expect(intervalsOf(plan)['ecus11-7B0_22f187'], 5001000);
     });
 
@@ -648,7 +666,7 @@ void main() {
         discoveryState: state,
       );
 
-      final known = vagPpeModules.fold<int>(0, (n, m) => n + m.dids.length);
+      final known = _readableProfileDids();
       expect(withoutDiscovery.steps, hasLength(known + 16));
       expect(
         withoutDiscovery.steps.map((s) => s.signalId),
@@ -805,3 +823,10 @@ void main() {
     });
   });
 }
+
+/// The profile DIDs a plan reads: all but those no generic read may request.
+int _readableProfileDids() => vagPpeModules.fold<int>(
+  0,
+  (n, m) =>
+      n + m.dids.where((d) => !isUnreadableDid(d.did.toUpperCase())).length,
+);

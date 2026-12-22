@@ -18,6 +18,8 @@ import 'package:obdbridge/obdbridge.dart';
 // `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` --
 // this test needs it anyway, to build a fake in place of the real native
 // channel (same pattern as `recording_controller_test.dart`).
+import 'package:didscout_app/bridge/src/recording_signals.dart'
+    show finSignalId;
 import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
@@ -101,6 +103,9 @@ class _FakeNativeObdApi extends NativeObdApi {
     List<ObdModuleMessage> modules,
     List<ObdStepMessage> steps,
   ) async {
+    if (steps.length == 1 && steps.single.signalId == finSignalId) {
+      return ObdOneShotEnqueueResultMessage.accepted;
+    }
     enqueuedSteps.addAll(steps);
     enqueuedBatches.add(steps);
     final respond = respondToOneShot;
@@ -1300,6 +1305,155 @@ void main() {
       expect(lastReason(controller), ExperimentFailure.recordingStopped);
       expect(controller.experimentSuggestions, isEmpty);
     });
+  });
+
+  group('toggle series', () {
+    DiscoveryState climateState(Set<String> discovered) => DiscoveryState(
+      ecus: {'climate': _namedEcu('767', '7D1', 'Climate', discovered)},
+    );
+
+    String? respondAsClimate(ObdStepMessage step) => switch (step.signalId) {
+      'climate_220701' => '7D1 04 62 07 01 01',
+      'climate_220702' => '7D1 04 62 07 02 01',
+      // Refused rather than NO DATA, so discovery never pauses the ECU
+      // as asleep.
+      final id when id.startsWith('climate_') => '7D1 03 7F 22 31',
+      _ => null,
+    };
+
+    List<ExperimentStep> steps(RecordingController controller) => [
+      for (final marker
+          in controller.markers.markers.whereType<ExperimentMarker>())
+        marker.step,
+    ];
+
+    Future<RecordingController> startClimate({
+      Set<String> discovered = const {'0701', '0702', '2C55'},
+    }) async {
+      fakeNative
+        ..respondToOneShot = respondAsClimate
+        ..liveStateResult = _liveStateWithSpeed(0);
+      persistedState = climateState(discovered);
+      final controller = makeController();
+      controller.addPhase(MarkerPhase.park);
+      await controller.start();
+      await waitFor(
+        () => controller.experimentSuggestions.any((e) => e.id == 'climate-ac'),
+      );
+      return controller;
+    }
+
+    /// The rounds queued so far: a batch of priority reads of the series'
+    /// first DID; discovery's own reads of it are not priority.
+    List<List<ObdStepMessage>> seriesBatches() => [
+      for (final batch in fakeNative.enqueuedBatches)
+        if (batch.any(
+          (step) => step.priority && step.signalId == 'climate_220701',
+        ))
+          batch,
+    ];
+
+    int rounds(RecordingController controller) =>
+        (controller.experimentRun! as ExperimentWatching).rounds;
+
+    test('reads the found watch DIDs round after round as priority one-shots '
+        'and records a marker per tap', () async {
+      final controller = await startClimate();
+
+      controller.startExperiment('climate-ac');
+      expect(controller.experimentRun, isA<ExperimentWatching>());
+      expect(steps(controller), [ExperimentStep.before]);
+      await waitFor(() => rounds(controller) >= 3);
+
+      final series = seriesBatches();
+      expect(series.length, greaterThanOrEqualTo(3));
+      for (final batch in series) {
+        expect(
+          [for (final step in batch) step.signalId],
+          ['climate_220701', 'climate_220702'],
+        );
+        expect(batch.every((step) => step.priority), isTrue);
+      }
+
+      controller.finishExperiment();
+      expect(controller.experimentRun, isA<ExperimentWatching>());
+      controller.toggleExperiment();
+      controller.toggleExperiment();
+      expect(
+        controller.experimentRun,
+        isA<ExperimentWatching>().having((run) => run.toggles, 'toggles', 2),
+      );
+      controller.finishExperiment();
+
+      expect(controller.experimentRun, isA<ExperimentSeriesDone>());
+      expect(steps(controller), [
+        ExperimentStep.before,
+        ExperimentStep.toggle,
+        ExperimentStep.toggle,
+        ExperimentStep.finish,
+      ]);
+      expect(
+        controller
+            .discoveryEngineForTesting!
+            .state
+            .experimentCompletions['climate-ac'],
+        1,
+      );
+      final queued = seriesBatches().length;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(seriesBatches().length, queued);
+
+      await controller.stop();
+    });
+
+    test('cancelling ends the reads and records why', () async {
+      final controller = await startClimate();
+      controller.startExperiment('climate-ac');
+      await waitFor(() => rounds(controller) >= 1);
+
+      controller.cancelExperiment();
+
+      expect(controller.experimentRun, isA<ExperimentFailed>());
+      expect(steps(controller).last, ExperimentStep.cancelled);
+      final queued = seriesBatches().length;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(seriesBatches().length, queued);
+
+      await controller.stop();
+    });
+
+    test('moving fails the run', () async {
+      final controller = await startClimate();
+      controller.startExperiment('climate-ac');
+      await waitFor(() => rounds(controller) >= 1);
+
+      fakeNative.liveStateResult = _liveStateWithSpeed(30);
+      await waitFor(() => controller.experimentRun is ExperimentFailed);
+
+      expect(
+        (controller.experimentRun! as ExperimentFailed).failure,
+        ExperimentFailure.moving,
+      );
+
+      await controller.stop();
+    });
+
+    test(
+      'a vehicle without any watched DID found fails without a marker',
+      () async {
+        final controller = await startClimate(discovered: {'2A00', '2C55'});
+
+        controller.startExperiment('climate-ac');
+
+        expect(
+          (controller.experimentRun! as ExperimentFailed).failure,
+          ExperimentFailure.noAnswer,
+        );
+        expect(steps(controller), isEmpty);
+
+        await controller.stop();
+      },
+    );
   });
 
   group('testplan check', () {

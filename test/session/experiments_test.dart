@@ -160,7 +160,6 @@ void main() {
         'door-rear-left',
         'door-rear-right',
         'climate-setpoint',
-        'climate-ac',
         'climate-fan',
         'preconditioning',
         'seat-heating',
@@ -415,6 +414,75 @@ void main() {
         ),
         {(header: '74A', did: '2A00')},
       );
+    });
+  });
+
+  group('toggle series', () {
+    final now = DateTime.utc(2026, 12, 22, 12);
+    final ac = experimentCatalog.firstWhere((e) => e.id == 'climate-ac');
+
+    EcuInfo ecu(
+      String request,
+      Set<String> discovered, {
+      DateTime? asleepUntil,
+    }) => EcuInfo(
+      requestHeader: request,
+      responseHeader: '7D1',
+      protocol: 6,
+      identification: {'F197': 'Climate'},
+      discovered: discovered,
+      asleepUntil: asleepUntil,
+    );
+
+    List<String> readsOf(DiscoveryState state, {bool stationary = true}) => [
+      for (final read in seriesReads(
+        state,
+        ac,
+        stationary: stationary,
+        now: now,
+      ))
+        '${read.requestHeader}/${read.did}',
+    ];
+
+    test('only the A/C experiment is a series, and only while parked', () {
+      expect(
+        [
+          for (final e in experimentCatalog)
+            if (e.isSeries) e.id,
+        ],
+        ['climate-ac'],
+      );
+      expect(ac.phases, {MarkerPhase.park});
+    });
+
+    test('reads the found watch DIDs per ECU in watch order and nothing '
+        'else', () {
+      final state = DiscoveryState(
+        ecus: {
+          'climate': ecu('767', {'0701', '06d1', '2A00', '2C55'}),
+          'bms': ecu('17FC007B', {'0588'}),
+          'tme': ecu('742', {'0191'}),
+        },
+      );
+
+      expect(readsOf(state), [
+        '767/06D1',
+        '767/0701',
+        '742/0191',
+        '17FC007B/0588',
+      ]);
+    });
+
+    test('leaves out an ECU that is paused asleep', () {
+      final asleep = DiscoveryState(
+        ecus: {
+          'climate': ecu('767', {
+            '0701',
+          }, asleepUntil: now.add(const Duration(minutes: 1))),
+        },
+      );
+
+      expect(readsOf(asleep), isEmpty);
     });
   });
 

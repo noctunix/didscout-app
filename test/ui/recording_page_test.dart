@@ -252,6 +252,12 @@ class _ExperimentCardController extends _RecordingStubController {
 
   @override
   void dismissExperiment() => calls.add('dismiss');
+
+  @override
+  void toggleExperiment() => calls.add('toggle');
+
+  @override
+  void finishExperiment() => calls.add('finish');
 }
 
 /// Starts [controller] the same way tapping the "Start recording" button
@@ -1236,6 +1242,49 @@ void main() {
         find.text('No experiment for the ECUs found so far'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('a toggle series counts the taps, lets Finish through after '
+        'two and ends in a summary', (tester) async {
+      final controller = _ExperimentCardController()
+        ..addPhase(MarkerPhase.park);
+      await pumpPage(tester, controller: controller);
+      final ac = _experiment('climate-ac');
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.pumpAndSettle();
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      controller.show(ExperimentWatching(ac, toggles: 1, rounds: 12));
+      await tester.pump();
+      expect(find.textContaining('Switch the A/C on and off'), findsOneWidget);
+      expect(find.textContaining('1 of 6 switches'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Finish'))
+            .onPressed,
+        isNull,
+      );
+      await tap(find.widgetWithText(FilledButton, 'Toggled'));
+      expect(controller.calls.last, 'toggle');
+
+      controller.show(ExperimentWatching(ac, toggles: 2, rounds: 20));
+      await tester.pump();
+      await tap(find.widgetWithText(FilledButton, 'Finish'));
+      expect(controller.calls.last, 'finish');
+      await tap(find.widgetWithText(TextButton, 'Cancel'));
+      expect(controller.calls.last, 'cancel');
+
+      controller.show(ExperimentSeriesDone(ac, toggles: 6, rounds: 80));
+      await tester.pump();
+      expect(
+        find.textContaining('6 switches over 80 read rounds'),
+        findsOneWidget,
+      );
+      await tap(find.widgetWithText(TextButton, 'Close'));
+      expect(controller.calls.last, 'dismiss');
     });
 
     testWidgets('walks through the steps of a run', (tester) async {

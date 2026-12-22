@@ -7,6 +7,8 @@ library;
 import 'package:obdbridge/obdbridge.dart';
 
 import '../../capture/vehicle_data.dart';
+import '../../discovery/did_order.dart' show finDid;
+import '../../discovery/probe.dart' show signalIdFor;
 import '../../settings/app_settings.dart';
 
 /// The 29-bit module this app's fixed plan reads: ECU address `04`.
@@ -33,6 +35,11 @@ const String bmsResponseHeader = '17FE007B';
 const int _battery12vIntervalMs = 60000;
 const String battery12vSignalId = VehicleSignalIds.battery12v;
 const String battery12vCommand = '222AF7';
+
+/// The single read of the vehicle identification number a recording makes:
+/// [finDid] on the gateway.
+const String finCommand = '22$finDid';
+final String finSignalId = signalIdFor('module6', finCommand);
 
 /// The tyre pressure monitor. It answers diagnostics only in windows: one
 /// opens for about one probe in five, at any speed, and closes once the
