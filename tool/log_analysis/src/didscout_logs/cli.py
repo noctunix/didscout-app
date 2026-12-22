@@ -30,6 +30,7 @@ from didscout_logs.testplan import (
     describe_payload,
     summarize_testplan,
 )
+from didscout_logs.toggles import ByteResult, RunAnalysis, SkippedRun, analyse_toggles
 
 _MS_PER_S: Final = 1000
 _SHOWN_CHANGES: Final = 8
@@ -186,6 +187,39 @@ def _parser() -> argparse.ArgumentParser:
         "within the before window on its own.",
     )
     experiments.set_defaults(command=_run_experiments)
+
+    toggles = commands.add_parser(
+        "toggles",
+        parents=[common, module_filter],
+        help="DID bytes that change whenever the owner toggles something",
+        description="Analyse toggle series: the owner switches the thing under test back "
+        "and forth, tapping at each switch, while a few DIDs are re-read every few "
+        "seconds. A byte hits a toggle if it changes within --before-s before to "
+        "--after-s after the tap; changes outside every such window are strays. A byte "
+        "alternates if its steady value after the toggles runs A, B, A, B (needs at "
+        "least 3 toggles). Ranked by alternation, hits, then fewest strays.",
+    )
+    toggles.add_argument(
+        "--before-s",
+        type=float,
+        default=3.0,
+        metavar="SECONDS",
+        help="how long before a tap a change still counts (default: 3)",
+    )
+    toggles.add_argument(
+        "--after-s",
+        type=float,
+        default=6.0,
+        metavar="SECONDS",
+        help="how long after a tap, and after the finish, reads count (default: 6)",
+    )
+    toggles.add_argument(
+        "--min-toggles", type=int, default=2, help="fewest toggles per series (default: 2)"
+    )
+    toggles.add_argument(
+        "--limit", type=int, default=40, help="bytes printed per series (default: 40)"
+    )
+    toggles.set_defaults(command=_run_toggles)
 
     series = commands.add_parser(
         "series",
@@ -416,6 +450,8 @@ def _run_experiments(args: argparse.Namespace) -> list[str]:
     modules = frozenset(args.modules)
     for session in _sessions(args):
         for run in experiment_runs(session):
+            if run.is_series:
+                continue
             steps = "  ".join(
                 f"{step.step} {format_utc(step.at_ms)}"
                 if step.step == STEP_BEFORE
@@ -437,6 +473,53 @@ def _run_experiments(args: argparse.Namespace) -> list[str]:
                 )
             lines.append("")
     return lines or ["no experiment runs"]
+
+
+def _run_toggles(args: argparse.Namespace) -> list[str]:
+    analysed, skipped = analyse_toggles(
+        _sessions(args),
+        before_s=args.before_s,
+        after_s=args.after_s,
+        min_toggles=args.min_toggles,
+        modules=frozenset(args.modules),
+    )
+    lines: list[str] = []
+    for analysis in analysed:
+        lines.extend(_toggle_table(analysis, args.limit))
+        lines.append("")
+    lines.extend(_skipped_line(run) for run in skipped)
+    return lines or ["no toggle series"]
+
+
+def _toggle_table(analysis: RunAnalysis, limit: int) -> list[str]:
+    run = analysis.run
+    lines = [
+        f"{run.session_id[:8]}  {run.experiment_id}  {len(run.toggle_ms)} toggles  "
+        f"{analysis.length_s:.0f} s  busiest DID {analysis.reads_per_s:.2f} reads/s"
+    ]
+    if not analysis.bytes:
+        return [*lines, "    no byte changed near a toggle"]
+    header = ["module", "DID", "byte", "hits", "strays", "alternates", "states"]
+    rows = [_toggle_row(result) for result in analysis.bytes[:limit]]
+    return [*lines, *(f"    {line}" for line in render_table(header, rows, right={2, 3, 4}))]
+
+
+def _toggle_row(result: ByteResult) -> list[str]:
+    alternates = {True: "yes", False: "no", None: "n/a"}[result.alternates]
+    separator = " <-> " if result.alternates else " "
+    return [
+        result.module,
+        result.did,
+        str(result.index),
+        f"{result.hits}/{result.toggles}",
+        str(result.strays),
+        alternates,
+        separator.join(f"{value:02X}" for value in result.states),
+    ]
+
+
+def _skipped_line(run: SkippedRun) -> str:
+    return f"{run.session_id[:8]}  {run.experiment_id}  skipped: {run.reason}"
 
 
 def _change_row(session: Session, change: DidChange) -> list[str]:

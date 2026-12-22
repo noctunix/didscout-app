@@ -104,8 +104,8 @@ class ExperimentMarker(_MarkerModel):
     Attributes:
         type: Always `experiment`.
         id: The experiment's catalog id.
-        step: `before`, `action`, `after`, `undo`, `cancelled` or a
-            step a newer app adds.
+        step: `before`, `action`, `after`, `undo`, `undone`, `toggle`,
+            `finish`, `cancelled` or a step a newer app adds.
         at: When the step began.
         reason: Why the run failed, on a `cancelled` step of newer
             apps.

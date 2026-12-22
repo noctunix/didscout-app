@@ -39,6 +39,10 @@ uv run didscout-logs bursts --sessions 0123abcd
 # Per experiment run: DIDs whose payload changed from before to after.
 uv run didscout-logs experiments --module climate
 
+# Toggle series: bytes that change within 3 s before to 6 s after each tap
+# and settle alternately on two values.
+uv run didscout-logs toggles --module climate --before-s 3 --after-s 6
+
 # One DID over time, decoded, with the owner's readings interleaved.
 uv run didscout-logs series bms 1E10 --decode 'u16@0*0.125-40' \
     --quantity battery_temp --changes-only
@@ -80,6 +84,18 @@ uv run didscout-logs gps --min-steps 20 --top 10
   the owner takes the action back and is left out). The markers do not name the target ECUs, so every
   module read in both windows is listed; `~` marks a DID that changed
   within the before window on its own.
+- **toggles**: a series runs from `before` over the `toggle` taps to
+  `finish`; one that is cancelled, unfinished or has fewer than
+  `--min-toggles` taps is listed as skipped. For every byte of every DID
+  read in `[before, finish + --after-s]`, a change is two consecutive
+  positive reads differing in it, dated at the later read's end. A tap
+  hits a byte if a change falls in `[tap - --before-s, tap + --after-s]`;
+  changes outside every such window are strays. The byte alternates if
+  its steady value after each tap (the last one seen before the next
+  tap's window opens, or before the window ends) runs A, B, A, B; this
+  needs 3 taps, else `n/a`. Bytes without a hit are left out; the rest are
+  ranked by alternation, hits, then strays. The `experiments` command
+  leaves series out.
 - **gps**: for every DID (VIN and serial DIDs excluded) and every pair of
   32-bit signed values 4 or 8 bytes apart, in both byte orders and at the
   scales 1e-5, 1e-6, 1e-7, 1/3600000 and 180/2^31, the haversine distance

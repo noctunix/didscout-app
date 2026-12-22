@@ -13,6 +13,8 @@ STEP_AFTER: Final = "after"
 STEP_UNDO: Final = "undo"
 STEP_UNDONE: Final = "undone"
 STEP_CANCELLED: Final = "cancelled"
+STEP_TOGGLE: Final = "toggle"
+STEP_FINISH: Final = "finish"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +44,11 @@ class ExperimentRun:
             The first such step's time in Unix milliseconds, or None.
         """
         return next((s.at_ms for s in self.steps if s.step == step), None)
+
+    @property
+    def is_series(self) -> bool:
+        """Whether this is a toggle series, not a before/after run."""
+        return any(step.step in (STEP_TOGGLE, STEP_FINISH) for step in self.steps)
 
     @property
     def cancel_reason(self) -> str | None:
@@ -117,7 +124,8 @@ def experiment_runs(session: Session) -> list[ExperimentRun]:
     A `before` step starts a run; every later step of the same
     experiment until the next `before` belongs to it. Steps of
     another experiment, unknown steps and steps before the first
-    `before` are dropped.
+    `before` are dropped. Toggle series are included; see
+    `ExperimentRun.is_series`.
 
     Args:
         session: The session.
