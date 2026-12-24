@@ -3404,6 +3404,42 @@ void main() {
       engine.dispose();
     });
 
+    test('a gated ECU gets no slice while moving, whatever its name, and '
+        'one at standstill', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState(
+        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+      );
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+      )..gatedRequestHeaders = {'713'};
+      state.ecus
+        ..clear()
+        ..['brakes'] = ecu('713')
+        ..['plain'] = ecu('7A1');
+      expect(movingDiscoveryBlocked(state.ecus['brakes']!.f197Name), isFalse);
+      executor.respond = (step) => ok(step.signalId);
+
+      await engine.pump(stationary: false, now: now);
+      await settleDiscovery();
+
+      expect(submittedModules(executor), {'plain'});
+      expect(engine.selectNextEcuForScan(stationary: false, now: now), 'plain');
+      expect(state.ecus['brakes']!.scanPosition, 0);
+
+      executor.submittedSteps.clear();
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(submittedModules(executor), {'brakes', 'plain'});
+      expect(engine.selectNextEcuForScan(stationary: true, now: now), 'brakes');
+      expect(state.ecus['brakes']!.scanPosition, 16);
+
+      engine.dispose();
+    });
+
     test('two gated slices waiting for their burst do not keep pump from '
         'giving another ECU a round; ungated, they fill the queue', () async {
       Future<Set<String>> secondRound(Set<String> gatedRequestHeaders) async {

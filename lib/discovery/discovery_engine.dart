@@ -235,8 +235,8 @@ class _InFlightSlice {
 /// Drives ECU inventory and DID discovery against [executor], persisting
 /// progress into [state]. Motion-gates discovery per [didscout's safety
 /// blocklist] (see `did_order.dart`): while moving, only scans ECUs with
-/// an identified F197 name that doesn't match the blocklist, and never
-/// runs ECU (re)discovery.
+/// an identified F197 name that doesn't match the blocklist and that are
+/// not in [gatedRequestHeaders], and never runs ECU (re)discovery.
 class DiscoveryEngine {
   DiscoveryEngine({
     required this.executor,
@@ -338,8 +338,10 @@ class DiscoveryEngine {
   /// them waits in the executor's queue for the next burst, so its results
   /// get [gatedBatchDeadlineExtra] more time, [pump] keeps at most
   /// [maxGatedSlicesInFlight] slices on such ECUs in flight and does not
-  /// count their waiting steps as a filled queue. Setting it wakes these
-  /// ECUs ([wakeGatedEcus]).
+  /// count their waiting steps as a filled queue. Every burst holds those
+  /// other ECUs back for several seconds, the ones with speed and odometer
+  /// among them, so these ECUs are scanned only at standstill, whatever
+  /// their names. Setting it wakes these ECUs ([wakeGatedEcus]).
   Set<String> get gatedRequestHeaders => _gatedRequestHeaders;
 
   set gatedRequestHeaders(Set<String> requestHeaders) {
@@ -1138,10 +1140,11 @@ class DiscoveryEngine {
 
   /// The next ECU [pump]'s discovery scan should run a batch on: honors a
   /// sleeping-ECU pause and, while moving, only offers an ECU whose F197
-  /// name is known and doesn't match [movingDiscoveryBlocked] -- ECU (re)discovery
-  /// itself never runs while moving (the caller gates that separately). An
-  /// ECU with a batch already in flight is still offered here -- it is
-  /// still being scanned, just not yet given a second one.
+  /// name is known and doesn't match [movingDiscoveryBlocked] and that is
+  /// not in [gatedRequestHeaders] -- ECU (re)discovery itself never runs
+  /// while moving (the caller gates that separately). An ECU with a batch
+  /// already in flight is still offered here -- it is still being scanned,
+  /// just not yet given a second one.
   String? selectNextEcuForScan({
     required bool stationary,
     required DateTime now,
@@ -1159,7 +1162,9 @@ class DiscoveryEngine {
     required bool stationary,
     required DateTime now,
   }) =>
-      (stationary || !movingDiscoveryBlocked(state.ecus[ecuId]!.f197Name)) &&
+      (stationary ||
+          !(_isGated(ecuId) ||
+              movingDiscoveryBlocked(state.ecus[ecuId]!.f197Name))) &&
       hasDiscoveryWork(ecuId, now);
 
   /// What [ecuId]'s next batch would read, without submitting anything:
@@ -1661,12 +1666,12 @@ class DiscoveryEngine {
   /// once every few rounds. Every such ECU in [focusRequestHeaders]
   /// follows next, also every round, as far as the round has room.
   ///
-  /// An ECU in [gatedRequestHeaders] gets a batch only while fewer than
-  /// [maxGatedSlicesInFlight] slices on such ECUs are in flight or in the
-  /// round. Their steps wait for the next burst wherever they are queued,
-  /// so they count neither against [minQueueDepth] nor against
-  /// [maxQueueDepth]: a few of them waiting must not keep every other ECU
-  /// from being scanned.
+  /// An ECU in [gatedRequestHeaders] gets a batch only while [stationary]
+  /// and fewer than [maxGatedSlicesInFlight] slices on such ECUs are in
+  /// flight or in the round. Their steps wait for the next burst wherever
+  /// they are queued, so they count neither against [minQueueDepth] nor
+  /// against [maxQueueDepth]: a few of them waiting must not keep every
+  /// other ECU from being scanned.
   ///
   /// The remaining room is filled starting from just after wherever the
   /// previous round left off ([_roundRobinCursor]) rather than always from
