@@ -107,6 +107,16 @@ final Duration _tyresResultTimeout =
     defaultBatchDeadlinePerStep * tyresCommands.length +
     gatedBatchDeadlineExtra;
 
+/// The least time between a tyre batch and one more queued for a reading
+/// ([RecordingController.readSourcesOf]): opening the entry sheet and
+/// saving it right away must not cost the chassis group two bursts.
+const Duration _tyresReadingMinInterval = Duration(seconds: 10);
+
+/// How long a read queued by [RecordingController.readSourcesOf] counts as
+/// outstanding without a result; like [_battery12vRequestTimeout], it keeps
+/// a read the adapter dropped from holding back the next one forever.
+const Duration _sourceReadTimeout = Duration(seconds: 15);
+
 /// [RecordingController]'s state machine. UI code decides what to show and
 /// which buttons to enable purely from [RecordingController.phase] (plus
 /// [RecordingController.canStart]/[canStop]/[canShare]), never by re-deriving
@@ -210,6 +220,10 @@ class RecordingController extends ChangeNotifier {
 
   /// Whether a tyre batch's enqueue call has not returned yet.
   bool _tyresQueuing = false;
+
+  /// When each read queued by [readSourcesOf] that has not returned a
+  /// result yet was handed to the bridge, by signal id.
+  final Map<String, DateTime> _sourceReadsPending = {};
 
   /// The latest 12 V battery state, kept when a later read fails.
   ({Battery12vReading reading, DateTime at})? _battery12vHeld;
@@ -1645,7 +1659,7 @@ class RecordingController extends ChangeNotifier {
           ) ==
           ObdOneShotEnqueueResultMessage.accepted;
     } catch (_) {
-      // No link or no recording: a later tick tries again.
+      // No link or no recording: nothing was queued.
     } finally {
       _tyresQueuing = false;
     }
@@ -1656,10 +1670,81 @@ class RecordingController extends ChangeNotifier {
     _tyresPending.addAll(tyresCommands.keys);
   }
 
+  /// Reads what the vehicle itself reports for [quantity] now, ahead of the
+  /// discovery backlog: the owner is about to type its reading off a
+  /// display, or just did, and the recording should hold vehicle values
+  /// from that moment to compare it with.
+  ///
+  /// The entries of [readingSourceSignalIds] for [quantity] are queued as
+  /// priority one-shots under the signal ids of their plan steps, so the
+  /// samples land in the same signals of the recording; a signal whose
+  /// previous such read has neither returned a result nor is 15 s old is
+  /// left out. A tyre quantity queues the four tyre slots instead, while
+  /// the vehicle does [tyresMinSpeedKmh] or more, the batch before has
+  /// returned its results and was accepted at least 10 s ago. Nothing is
+  /// queued for a quantity without a source, outside a recording or while
+  /// one stops.
+  ///
+  /// Returns at once and throws nothing: reads the bridge refuses are
+  /// dropped. Listeners are not notified.
+  void readSourcesOf(ReadingQuantity quantity) {
+    if (quantity.isTyre) {
+      unawaited(_readTyres(minInterval: _tyresReadingMinInterval));
+    } else if (readingSourceSignalIds[quantity] case final signalIds?) {
+      unawaited(_readSources(signalIds));
+    }
+  }
+
+  /// Queues one priority one-shot for each of [signalIds] (keys of
+  /// [liveSignalSpecs]) that has no read of [readSourcesOf] outstanding,
+  /// on the plan's own modules. Reads the bridge refuses leave nothing
+  /// outstanding.
+  Future<void> _readSources(List<String> signalIds) async {
+    if (!_vehicleDataReadsAllowed) return;
+    final now = _now();
+    final due = [
+      for (final signalId in signalIds)
+        if (switch (_sourceReadsPending[signalId]) {
+          final requestedAt? =>
+            now.difference(requestedAt) >= _sourceReadTimeout,
+          null => true,
+        })
+          signalId,
+    ];
+    if (due.isEmpty) return;
+    final steps = <ObdStepMessage>[];
+    for (final signalId in due) {
+      final spec = liveSignalSpecs[signalId]!;
+      steps.add(
+        ObdStepMessage(
+          signalId: signalId,
+          moduleId: spec.moduleId,
+          command: spec.command,
+          responseHeader: spec.responseHeader,
+          intervalMs: 0,
+          priority: true,
+        ),
+      );
+      _sourceReadsPending[signalId] = now;
+    }
+    try {
+      final result = await _bridge.enqueueOneShot(const [], steps);
+      if (result == ObdOneShotEnqueueResultMessage.accepted) return;
+    } catch (_) {
+      // Queue full, no link or no recording: there is nothing to wait
+      // for.
+    }
+    due.forEach(_sourceReadsPending.remove);
+  }
+
   void _handleOneShotResult(ObdSignalExchangeMessage result) {
     if (result.signalId == finSignalId) {
       return;
     }
+    // The sample of a read of [readSourcesOf] is in the recording, which
+    // is all it is for. Discovery, which reads some of these DIDs under
+    // the same signal ids, must not take the result for one of its own.
+    final sourceRead = _sourceReadsPending.remove(result.signalId) != null;
     if (tyresCommands.containsKey(result.signalId)) {
       // Whatever the outcome, this read is done: obdbridge reports the
       // rest of a batch as cancelled once one read on the ECU drew no
@@ -1677,7 +1762,7 @@ class RecordingController extends ChangeNotifier {
       unawaited(_pollLiveState());
     } else if (onDemandSignals[result.signalId] case final signal?) {
       _vehicleDataReads.handleResult(signal, result);
-    } else {
+    } else if (!sourceRead) {
       _discoveryExecutor?.deliverOneShotResult(result);
     }
   }
@@ -2069,6 +2154,7 @@ class RecordingController extends ChangeNotifier {
     _battery12vRequestedAt = null;
     _tyresPending.clear();
     _tyresAcceptedAt = null;
+    _sourceReadsPending.clear();
     if (discoveryState != null) {
       try {
         await _saveDiscoveryState(discoveryState);

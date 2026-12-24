@@ -890,6 +890,79 @@ void main() {
       expect(marker.source, ReadingSource.typed);
       expect(marker.value, 55);
     });
+
+    group('reads of the vehicle\'s own values', () {
+      List<List<String>> batches(_OneShotNativeObdApi fakeNative) => [
+        for (final batch in fakeNative.enqueued)
+          [for (final step in batch) step.signalId],
+      ];
+
+      void answerLatestBatch(
+        RecordingController controller,
+        _OneShotNativeObdApi fakeNative,
+      ) {
+        for (final step in fakeNative.enqueued.last) {
+          controller.deliverOneShotResultForTesting(
+            ObdSignalExchangeMessage(
+              signalId: step.signalId,
+              transport: ObdTransportStatusMessage.timeout,
+            ),
+          );
+        }
+      }
+
+      testWidgets('opening the sheet reads the sources of its quantity, '
+          'saving reads them once more', (tester) async {
+        final fakeNative = _OneShotNativeObdApi();
+        final controller = _fakeController(fakeNative: fakeNative);
+        await pumpPage(tester, controller: controller);
+        await _startRecording(tester, controller);
+        expect(fakeNative.enqueued, isEmpty);
+
+        await openTile(tester, 'State of charge');
+        expect(batches(fakeNative), [
+          ['vag29-7B_220319', 'vag29-7B_220340'],
+        ]);
+        answerLatestBatch(controller, fakeNative);
+
+        await tester.enterText(find.byType(TextField), '64');
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        expect(controller.markers.markers.last, isA<ReadingMarker>());
+        expect(batches(fakeNative), [
+          ['vag29-7B_220319', 'vag29-7B_220340'],
+          ['vag29-7B_220319', 'vag29-7B_220340'],
+        ]);
+        expect(
+          fakeNative.enqueued.expand((batch) => batch),
+          everyElement(
+            isA<ObdStepMessage>().having((s) => s.priority, 'priority', true),
+          ),
+        );
+      });
+
+      testWidgets('a sheet closed without saving reads nothing more', (
+        tester,
+      ) async {
+        final fakeNative = _OneShotNativeObdApi();
+        final controller = _fakeController(fakeNative: fakeNative);
+        await pumpPage(tester, controller: controller);
+        await _startRecording(tester, controller);
+
+        await openTile(tester, 'Outside temp.');
+        answerLatestBatch(controller, fakeNative);
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(TextField), findsNothing);
+        expect(controller.markers.markers.whereType<ReadingMarker>(), isEmpty);
+        expect(batches(fakeNative), [
+          ['module7_22f446'],
+        ]);
+      });
+    });
   });
 
   group('live values', () {

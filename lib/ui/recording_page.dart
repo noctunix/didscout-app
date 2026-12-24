@@ -260,6 +260,7 @@ class _RecordingPageState extends State<RecordingPage> {
         : lastEntry != null
         ? (lastEntry.value, PrefillOrigin.entry)
         : (null, null);
+    _controller.readSourcesOf(quantity);
     final result = await showReadingEntrySheet(
       context,
       quantity: quantity,
@@ -287,6 +288,7 @@ class _RecordingPageState extends State<RecordingPage> {
       liveReadAt: liveReadAt,
       liveSource: liveSourceName,
     );
+    _controller.readSourcesOf(quantity);
   }
 
   /// The display values to read off now; none while not recording.

@@ -17,7 +17,12 @@ import 'package:obdbridge/obdbridge.dart';
 // `NativeObdApi` is deliberately not re-exported from `obdbridge.dart` — this
 // test needs it anyway, to build a fake in place of the real native channel.
 import 'package:didscout_app/bridge/src/recording_signals.dart'
-    show finSignalId;
+    show
+        battery12vSignalId,
+        finSignalId,
+        onDemandSignals,
+        readingSourceSignalIds,
+        tyresCommands;
 import 'package:obdbridge/src/obdbridge_api.g.dart' show NativeObdApi;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
@@ -2930,6 +2935,320 @@ void main() {
 
       await controller.stop();
       expect(controller.liveInfo.tyreValues, isEmpty);
+    });
+
+    test('a reading of any tyre quantity reads the four slots once more, '
+        'without waiting for the two minutes', () async {
+      await startAt(30);
+      expect(fakeNative.enqueued, hasLength(1));
+
+      for (final (index, quantity) in tyreQuantities.indexed) {
+        answerLatestBatch();
+        await drive(30, at: Duration(seconds: 10 * (index + 1)));
+        controller.readSourcesOf(quantity);
+        await ticks();
+
+        expect(
+          fakeNative.enqueued,
+          hasLength(index + 2),
+          reason: quantity.name,
+        );
+        final (modules, steps) = fakeNative.enqueued.last;
+        expect(modules.single.gatedGroupId, 'chassis', reason: quantity.name);
+        expect(
+          [for (final step in steps) step.command],
+          ['2218A0', '2218A1', '2218A2', '2218A3'],
+          reason: quantity.name,
+        );
+        expect(steps.every((step) => step.priority), isTrue);
+      }
+
+      await controller.stop();
+    });
+
+    test('a reading of a tyre quantity reads nothing within 10 s of the '
+        'batch before, while that one has results outstanding or below '
+        '25 km/h', () async {
+      await startAt(30);
+      answerLatestBatch();
+
+      await drive(30, at: const Duration(seconds: 9));
+      controller.readSourcesOf(ReadingQuantity.tyrePressureFl);
+      await ticks();
+      expect(fakeNative.enqueued, hasLength(1));
+
+      await drive(30, at: const Duration(seconds: 10));
+      controller.readSourcesOf(ReadingQuantity.tyrePressureFl);
+      await ticks();
+      expect(fakeNative.enqueued, hasLength(2));
+
+      await drive(30, at: const Duration(seconds: 40));
+      controller.readSourcesOf(ReadingQuantity.tyreTempRr);
+      await ticks();
+      expect(fakeNative.enqueued, hasLength(2));
+
+      answerLatestBatch();
+      await drive(24, at: const Duration(seconds: 50));
+      controller.readSourcesOf(ReadingQuantity.tyreTempRr);
+      await ticks();
+      expect(fakeNative.enqueued, hasLength(2));
+
+      await controller.stop();
+    });
+  });
+
+  group('reads of the sources of a reading', () {
+    final now = DateTime.utc(2026, 1, 1, 12);
+    var clockNow = now;
+    setUp(() => clockNow = now);
+
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 20));
+
+    /// Starts a recording whose controller neither ticks nor pumps
+    /// discovery: these tests count every batch.
+    Future<void> startRecording({bool scout = false}) async {
+      fakeNative.liveStateResult = _liveStateWithLink(
+        ObdLinkStateValueMessage.connected,
+      );
+      controller = RecordingController(
+        requestRuntimePermissions: (_) async {},
+        bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
+        recordingsDirectory: () async => tempDir,
+        sessionIdFactory: () => 'fixed-session-id',
+        clock: () => clockNow,
+        tickInterval: const Duration(hours: 1),
+        discoveryPumpInterval: const Duration(hours: 1),
+        loadSettings: () async => const AppSettings.defaultValues().copyWith(
+          scoutWhileRecording: scout,
+        ),
+        loadDiscoveryState: () async => DiscoveryState(),
+        saveDiscoveryState: (_) async {},
+      );
+      await controller.start();
+    }
+
+    /// An answer that carries no value, as a timeout does.
+    ObdSignalExchangeMessage timedOut(String signalId) =>
+        ObdSignalExchangeMessage(
+          signalId: signalId,
+          transport: ObdTransportStatusMessage.timeout,
+        );
+
+    void answerLatestBatch() {
+      for (final step in fakeNative.enqueued.last.$2) {
+        controller.deliverOneShotResultForTesting(timedOut(step.signalId));
+      }
+    }
+
+    List<String> signalIds(int index) => [
+      for (final step in fakeNative.enqueued[index].$2) step.signalId,
+    ];
+
+    test('each quantity queues its sources as priority one-shots on the '
+        "plan's modules, under the signal ids of their plan steps", () async {
+      const sources = {
+        ReadingQuantity.soc: [
+          ('vag29-7B_220319', 'vag29-7B', '220319', '17FE007B'),
+          ('vag29-7B_220340', 'vag29-7B', '220340', '17FE007B'),
+        ],
+        ReadingQuantity.batteryTemp: [
+          ('vag29-7B_221e10', 'vag29-7B', '221E10', '17FE007B'),
+        ],
+        ReadingQuantity.range: [('module6_222ab6', 'module6', '222AB6', '77A')],
+        ReadingQuantity.outsideTemp: [
+          ('module7_22f446', 'module7', '22F446', '18DAF104'),
+        ],
+        ReadingQuantity.odometer: [
+          ('module8_22f4a6', 'module8', '22F4A6', '18DAF106'),
+        ],
+        ReadingQuantity.chargePower: [
+          ('module6_220311', 'module6', '220311', '77A'),
+        ],
+        ReadingQuantity.chargePowerMax: [
+          ('module6_222ab8', 'module6', '222AB8', '77A'),
+          ('vag29-7B_221e10', 'vag29-7B', '221E10', '17FE007B'),
+          ('vag29-7B_2206c7', 'vag29-7B', '2206C7', '17FE007B'),
+        ],
+      };
+      await startRecording();
+      final plan = fakeNative.lastStartRecordingRequest!.plan;
+      final planModuleIds = {
+        for (final module in plan.modules) module.moduleId,
+      };
+      final planCommands = {
+        for (final step in plan.steps) step.signalId: step.command,
+      };
+
+      for (final MapEntry(key: quantity, value: expected) in sources.entries) {
+        final queued = fakeNative.enqueued.length;
+        controller.readSourcesOf(quantity);
+        await settle();
+
+        expect(
+          fakeNative.enqueued,
+          hasLength(queued + 1),
+          reason: quantity.name,
+        );
+        final (modules, steps) = fakeNative.enqueued.last;
+        expect(modules, isEmpty, reason: quantity.name);
+        expect(
+          [
+            for (final step in steps)
+              (step.signalId, step.moduleId, step.command, step.responseHeader),
+          ],
+          expected,
+          reason: quantity.name,
+        );
+        for (final step in steps) {
+          expect(step.priority, isTrue, reason: step.signalId);
+          expect(planModuleIds, contains(step.moduleId));
+          expect(planCommands[step.signalId], step.command);
+        }
+        answerLatestBatch();
+      }
+    });
+
+    test('the inside temperature has no source and queues nothing', () async {
+      await startRecording();
+
+      controller.readSourcesOf(ReadingQuantity.insideTemp);
+      await settle();
+
+      expect(fakeNative.enqueued, isEmpty);
+    });
+
+    test('a source whose read is outstanding is not queued again, the '
+        'others of the quantity are', () async {
+      await startRecording();
+
+      controller
+        ..readSourcesOf(ReadingQuantity.batteryTemp)
+        ..readSourcesOf(ReadingQuantity.batteryTemp);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+
+      controller.readSourcesOf(ReadingQuantity.chargePowerMax);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(2));
+      expect(signalIds(1), ['module6_222ab8', 'vag29-7B_2206c7']);
+
+      controller.deliverOneShotResultForTesting(timedOut('vag29-7B_221e10'));
+      controller.readSourcesOf(ReadingQuantity.batteryTemp);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(3));
+      expect(signalIds(2), ['vag29-7B_221e10']);
+    });
+
+    test('an outstanding read is forgotten after 15 s', () async {
+      await startRecording();
+      controller.readSourcesOf(ReadingQuantity.range);
+      await settle();
+
+      clockNow = now.add(const Duration(seconds: 14));
+      controller.readSourcesOf(ReadingQuantity.range);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(1));
+
+      clockNow = now.add(const Duration(seconds: 15));
+      controller.readSourcesOf(ReadingQuantity.range);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(2));
+    });
+
+    test('the result of a source read is not handed to discovery, the next '
+        'result of that signal is', () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      controller.readSourcesOf(ReadingQuantity.soc);
+      await settle();
+
+      controller
+        ..deliverOneShotResultForTesting(timedOut('vag29-7B_220319'))
+        ..deliverOneShotResultForTesting(timedOut('vag29-7B_220340'));
+      await settle();
+      expect(passedOn, isEmpty);
+
+      controller.deliverOneShotResultForTesting(timedOut('vag29-7B_220319'));
+      await settle();
+      expect(
+        [for (final result in passedOn) result.signalId],
+        ['vag29-7B_220319'],
+      );
+    });
+
+    test('a late result is still the source read\'s own', () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      controller.readSourcesOf(ReadingQuantity.odometer);
+      await settle();
+
+      clockNow = now.add(const Duration(minutes: 1));
+      controller.deliverOneShotResultForTesting(timedOut('module8_22f4a6'));
+      await settle();
+
+      expect(passedOn, isEmpty);
+    });
+
+    test('reads the bridge refuses leave nothing outstanding', () async {
+      await startRecording(scout: true);
+      final passedOn = <ProbeResult>[];
+      controller.discoveryExecutorForTesting!.results.listen(passedOn.add);
+      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.queueFull;
+      controller.readSourcesOf(ReadingQuantity.odometer);
+      await settle();
+
+      controller.deliverOneShotResultForTesting(timedOut('module8_22f4a6'));
+      await settle();
+      expect(passedOn, hasLength(1));
+
+      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.accepted;
+      controller.readSourcesOf(ReadingQuantity.odometer);
+      await settle();
+      expect(fakeNative.enqueued, hasLength(2));
+    });
+
+    test('nothing is queued before a recording runs or after it '
+        'stopped', () async {
+      controller.readSourcesOf(ReadingQuantity.soc);
+      await settle();
+      expect(fakeNative.enqueued, isEmpty);
+
+      await startRecording();
+      await controller.stop();
+      controller
+        ..readSourcesOf(ReadingQuantity.soc)
+        ..readSourcesOf(ReadingQuantity.tyrePressureFl);
+      await settle();
+
+      expect(fakeNative.enqueued, isEmpty);
+    });
+
+    test('a read outstanding when the recording stopped does not keep the '
+        'next recording from reading the source', () async {
+      await startRecording();
+      controller.readSourcesOf(ReadingQuantity.range);
+      await settle();
+      await controller.stop();
+
+      await controller.start();
+      controller.readSourcesOf(ReadingQuantity.range);
+      await settle();
+
+      expect(fakeNative.enqueued, hasLength(2));
+    });
+
+    test('no source is a signal whose results another reader takes', () {
+      final sources = {
+        for (final signalIds in readingSourceSignalIds.values) ...signalIds,
+      };
+
+      expect(sources.intersection({...onDemandSignals.keys}), isEmpty);
+      expect(sources.intersection({...tyresCommands.keys}), isEmpty);
+      expect(sources, isNot(contains(battery12vSignalId)));
+      expect(sources, isNot(contains(finSignalId)));
     });
   });
 

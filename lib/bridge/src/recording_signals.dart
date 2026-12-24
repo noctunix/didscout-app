@@ -6,6 +6,7 @@ library;
 
 import 'package:obdbridge/obdbridge.dart';
 
+import '../../capture/readings.dart';
 import '../../capture/vehicle_data.dart';
 import '../../discovery/did_order.dart' show finDid;
 import '../../discovery/probe.dart' show signalIdFor;
@@ -191,6 +192,24 @@ const Map<String, LiveSignalSpec> liveSignalSpecs = {
     bmsResponseHeader,
     60000,
   ),
+};
+
+/// The entries of [liveSignalSpecs] a reading the owner types off a display
+/// is compared against, by its quantity. The tyre quantities are compared
+/// against the slots of [tyresCommands]; any other quantity without an
+/// entry has no source that is read.
+const Map<ReadingQuantity, List<String>> readingSourceSignalIds = {
+  ReadingQuantity.soc: [VehicleSignalIds.soc0319, VehicleSignalIds.soc0340],
+  ReadingQuantity.batteryTemp: [VehicleSignalIds.batteryTemp],
+  ReadingQuantity.range: [VehicleSignalIds.range],
+  ReadingQuantity.outsideTemp: [VehicleSignalIds.outsideTemp],
+  ReadingQuantity.odometer: [VehicleSignalIds.odometer],
+  ReadingQuantity.chargePower: [VehicleSignalIds.chargePower],
+  ReadingQuantity.chargePowerMax: [
+    VehicleSignalIds.gatewayEnergy,
+    VehicleSignalIds.batteryTemp,
+    VehicleSignalIds.chargePowerMaxRaw,
+  ],
 };
 
 /// The rear motor ECU, under the module id discovery gives it. Same ECU as
