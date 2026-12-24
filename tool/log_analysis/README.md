@@ -53,6 +53,10 @@ uv run didscout-logs testplan --sessions 0123abcd
 # DIDs that could carry the GNSS position, ranked by how well the distance
 # between decoded positions matches the distance driven. Prints no coordinates.
 uv run didscout-logs gps --min-steps 20 --top 10
+
+# ECUs that answer only while others are left alone: how their requests fared
+# with the gate open, settling or recovering.
+uv run didscout-logs gate --gated 7A1 7A2 --shutting 18DA99F1
 ```
 
 ### How the commands decide
@@ -109,6 +113,18 @@ uv run didscout-logs gps --min-steps 20 --top 10
   90th-percentile absolute difference (nearest rank), then the median;
   `ratio` is summed straight-line over summed driven distance, a bit below
   1 for a real position. Decoded coordinates are never printed.
+- **gate**: a request counts if it reached the bus (transport `ok` or
+  `timeout`); a grouped request is one request. A module's ECU is the
+  request header its `plan` or `modules` marker gives it. The gate is
+  *settling* for `--settle-s` after the start of any request to a shutting
+  ECU. It is *recovering* for `--recover-s` after an unanswered request to
+  a gated ECU and after the first shutting request that follows an answered
+  one; settling wins where both apply. Otherwise it is *open*. An answer is
+  a positive or a final negative response. Each column shows answered/all
+  requests in that state. A burst is a run of answered requests without a
+  shutting request or a pause of more than 5 s in between; the longest hold
+  is the longest time between two shutting requests around a gated one.
+  Unanswered requests at an open gate contradict the rules and are listed.
 - **series** `--decode` takes `<u|s><bits>@<offset>[*<scale>][<+|-><add>]`,
   big-endian, bits 8/16/24/32.
 - **testplan**: a mode 01 functional reply is decoded per responding

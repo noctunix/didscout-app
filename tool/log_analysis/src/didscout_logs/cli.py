@@ -19,6 +19,7 @@ from didscout_logs.experiments import (
 )
 from didscout_logs.failures import describe_read, find_bursts, group_failures
 from didscout_logs.fit import Alias, fit_candidates, select_readings
+from didscout_logs.gate import GatedRead, GateRules, GateState, analyse_gate
 from didscout_logs.gps import find_gps_candidates
 from didscout_logs.series import DecodeSpec, did_series, parse_decode_spec
 from didscout_logs.sessions import LogError, Session, load_sessions, session_created_ms
@@ -276,6 +277,54 @@ def _parser() -> argparse.ArgumentParser:
     )
     gps.add_argument("--top", type=int, default=20, help="candidates to print (default: 20)")
     gps.set_defaults(command=_run_gps)
+
+    gate = commands.add_parser(
+        "gate",
+        parents=[common],
+        help="requests to gated ECUs against the rules that open and shut them",
+        description="Some ECUs answer only while others are left alone. Given the request "
+        "headers of the gated and of the shutting ECUs, classify every request to a gated "
+        "ECU by where the rules put the gate at that moment: settling (a shutting ECU was "
+        "addressed less than --settle-s before), recovering (less than --recover-s after "
+        "an unanswered gated request, or after the first shutting request that followed "
+        "an answered one) or open. Rules that hold show answers when open and none "
+        "otherwise.",
+    )
+    gate.add_argument(
+        "--gated",
+        nargs="+",
+        required=True,
+        metavar="HEADER",
+        help="request headers of the gated ECUs, e.g. 7A1",
+    )
+    gate.add_argument(
+        "--shutting",
+        nargs="+",
+        required=True,
+        metavar="HEADER",
+        help="request headers of the ECUs whose requests shut the gate",
+    )
+    gate.add_argument(
+        "--settle-s",
+        type=float,
+        default=5.5,
+        metavar="SECONDS",
+        help="silence after a shutting request (default: 5.5)",
+    )
+    gate.add_argument(
+        "--recover-s",
+        type=float,
+        default=46.0,
+        metavar="SECONDS",
+        help="silence once the gate was shut (default: 46)",
+    )
+    gate.add_argument(
+        "--misses",
+        type=int,
+        default=10,
+        help="unanswered requests at an open gate listed per session (default: 10)",
+    )
+    gate.set_defaults(command=_run_gate)
     return parser
 
 
@@ -660,3 +709,62 @@ def _run_gps(args: argparse.Namespace) -> list[str]:
         "p90 err km",
     ]
     return render_table(header, rows, right={2, 3, 6, 7, 8, 9})
+
+
+def _answered_of(reads: Sequence[GatedRead], state: GateState) -> str:
+    matching = [read for read in reads if read.state == state]
+    return f"{sum(read.answered for read in matching)}/{len(matching)}"
+
+
+def _run_gate(args: argparse.Namespace) -> list[str]:
+    rules = GateRules(
+        gated=frozenset(header.upper() for header in args.gated),
+        shutting=frozenset(header.upper() for header in args.shutting),
+        settle_ms=args.settle_s * _MS_PER_S,
+        recover_ms=args.recover_s * _MS_PER_S,
+    )
+    header = [
+        "session",
+        "start (UTC)",
+        "open",
+        "settling",
+        "recovering",
+        "bursts",
+        "median burst",
+        "longest hold",
+    ]
+    rows: list[list[str]] = []
+    misses: list[str] = []
+    for session in _sessions(args):
+        report = analyse_gate(session, rules)
+        if not report.reads:
+            continue
+        durations = sorted(burst.duration_ms for burst in report.bursts)
+        rows.append(
+            [
+                session.id[:8],
+                format_utc(session.created_ms),
+                _answered_of(report.reads, GateState.OPEN),
+                _answered_of(report.reads, GateState.SETTLING),
+                _answered_of(report.reads, GateState.RECOVERING),
+                str(len(report.bursts)),
+                _seconds(durations[len(durations) // 2] if durations else None),
+                _seconds(report.longest_hold_ms),
+            ]
+        )
+        unanswered = [
+            read for read in report.reads if read.state == GateState.OPEN and not read.answered
+        ]
+        misses.extend(
+            f"{session.id[:8]}  {format_utc(miss.read.started_ms)}  {miss.read.module} "
+            f"{miss.read.did}  {describe_read(miss.read)}"
+            for miss in unanswered[: args.misses]
+        )
+        if len(unanswered) > args.misses:
+            misses.append(f"{session.id[:8]}  ({len(unanswered) - args.misses} more)")
+    if not rows:
+        return ["no requests to gated ECUs"]
+    lines = render_table(header, rows, right={2, 3, 4, 5, 6, 7})
+    if misses:
+        lines.extend(["", "unanswered at an open gate:", *misses])
+    return lines

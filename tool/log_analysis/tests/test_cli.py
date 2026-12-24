@@ -214,3 +214,33 @@ def test_fit_summary_counts_split_and_unsplit_grouped_reads(
     assert (
         out[0] == "soc: 0 readings in 0 sessions, 0 candidates; grouped reads: 1 split, 1 unsplit"
     )
+
+
+def test_gate(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    log = SessionLog("cccc0001")
+    log.markers.append(
+        {
+            "type": "modules",
+            "at": "2023-11-15T00:00:00Z",
+            "modules": [
+                {"id": "wheel", "request": "7A1", "response": "7A9"},
+                {"id": "motor", "request": "18DA99F1", "response": "18DAF199"},
+            ],
+        }
+    )
+    log.positive("motor", "F40D", BASE_MS, bytes([5]), header="18DAF199")
+    log.read("wheel", "18A0", BASE_MS + 2 * S, "NO DATA\r\r")
+    log.read("wheel", "18A0", BASE_MS + 30 * S, "NO DATA\r\r")
+    log.positive("wheel", "18A0", BASE_MS + 80 * S, bytes([1]), header="7A9")
+    log.read("wheel", "18A1", BASE_MS + 81 * S, "NO DATA\r\r")
+    log.write(tmp_path)
+
+    out = run(capsys, "gate", "--logs", str(tmp_path), "--gated", "7a1", "--shutting", "18da99f1")
+    assert out[1].split()[:1] == ["cccc0001"]
+    assert out[1].split()[3:7] == ["1/2", "0/1", "0/1", "1"]
+    assert out[3] == "unanswered at an open gate:"
+    assert "wheel 18A1" in out[4]
+
+    assert run(capsys, "gate", "--logs", str(tmp_path), "--gated", "7B0", "--shutting", "7B1") == [
+        "no requests to gated ECUs"
+    ]
