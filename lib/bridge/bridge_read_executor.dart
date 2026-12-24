@@ -10,6 +10,7 @@ import 'package:obdbridge/obdbridge.dart';
 
 import '../capture/isotp.dart';
 import '../discovery/probe.dart';
+import 'src/gated_groups.dart';
 
 /// Thrown when [ObdBridge.enqueueOneShot] could not queue a whole batch --
 /// the native one-shot queue is full, or no recording is currently
@@ -125,10 +126,12 @@ class BridgeReadExecutor implements ReadExecutor {
         'not a known wire protocol (6 or 7)',
       );
     }
-    return ObdModuleMessage(
-      moduleId: module.id,
-      protocol: module.protocol,
-      setup: _moduleSetupCommands(module, protocol),
+    return withGatedGroups(
+      ObdModuleMessage(
+        moduleId: module.id,
+        protocol: module.protocol,
+        setup: _moduleSetupCommands(module, protocol),
+      ),
     );
   }
 

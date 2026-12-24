@@ -12,6 +12,7 @@ import '../../capture/isotp.dart';
 import '../../capture/vehicle_data.dart';
 import '../../discovery/probe.dart' show ProbeModule;
 import '../../settings/app_settings.dart';
+import 'gated_groups.dart';
 import 'recording_signals.dart';
 
 /// A manual refresh of the vehicle data awaiting its results.
@@ -290,13 +291,15 @@ class VehicleDataReads {
   ObdModuleMessage _onDemandModule(String moduleId) {
     if (moduleId == bmsModuleId) return bmsModule(_settings());
     final headers = onDemandModuleHeaders[moduleId]!;
-    return ObdModuleMessage(
-      moduleId: moduleId,
-      protocol: ObdProtocol.twentyNineBitCan.wireValue,
-      setup: buildModuleSetupCommands(
-        protocol: ObdProtocol.twentyNineBitCan,
-        requestHeader: headers.request,
-        responseHeader: headers.response,
+    return withGatedGroups(
+      ObdModuleMessage(
+        moduleId: moduleId,
+        protocol: ObdProtocol.twentyNineBitCan.wireValue,
+        setup: buildModuleSetupCommands(
+          protocol: ObdProtocol.twentyNineBitCan,
+          requestHeader: headers.request,
+          responseHeader: headers.response,
+        ),
       ),
     );
   }

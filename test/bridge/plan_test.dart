@@ -118,6 +118,92 @@ void main() {
     expect(moduleIds.toSet().length, moduleIds.length);
   });
 
+  group('chassis gated group', () {
+    Map<String, ObdModuleMessage> modulesOf(ObdPlanMessage plan) => {
+      for (final m in plan.modules) m.moduleId: m,
+    };
+
+    test('the plan carries the group with its times and the timing of a '
+        'first read', () {
+      final group = plan.gatedGroups!.single;
+
+      expect(group.groupId, 'chassis');
+      expect(group.settleMs, 6000);
+      expect(group.recoverMs, 47000);
+      expect(group.maxOpenMs, 4000);
+      expect(group.firstReadSetup, ['ATAT0', 'ATST7D']);
+    });
+
+    test('the fixed modules on the OBD ECUs shut the group, the tyre module '
+        'belongs to it, the gateway and the battery management do '
+        'neither', () {
+      final modules = modulesOf(RecordingController.buildPlanForTesting());
+
+      for (final id in ['module7', 'module8']) {
+        expect(modules[id]!.shutsGatedGroupIds, ['chassis'], reason: id);
+        expect(modules[id]!.gatedGroupId, isNull, reason: id);
+      }
+      expect(modules['tyres']!.gatedGroupId, 'chassis');
+      expect(modules['tyres']!.shutsGatedGroupIds, isNull);
+      for (final id in ['module6', 'vag29-7B']) {
+        expect(modules[id]!.gatedGroupId, isNull, reason: id);
+        expect(modules[id]!.shutsGatedGroupIds, isNull, reason: id);
+      }
+    });
+
+    test('the profile modules get their roles by request header', () {
+      final modules = modulesOf(plan);
+
+      for (final id in ['motor-rear', 'motor-front']) {
+        expect(modules[id]!.shutsGatedGroupIds, ['chassis'], reason: id);
+      }
+      for (final id in ['steering-column', 'airbag']) {
+        expect(modules[id]!.gatedGroupId, 'chassis', reason: id);
+      }
+      for (final id in ['hcp1', 'cluster', 'tme']) {
+        expect(modules[id]!.gatedGroupId, isNull, reason: id);
+        expect(modules[id]!.shutsGatedGroupIds, isNull, reason: id);
+      }
+    });
+
+    test('discovered modules get their roles by request header', () {
+      EcuInfo ecu(String request, String response, int protocol) => EcuInfo(
+        requestHeader: request,
+        responseHeader: response,
+        protocol: protocol,
+      )..discovered.add('2A00');
+      final state = DiscoveryState()
+        ..ecus['ecus11-713'] = ecu('713', '77D', 6)
+        ..ecus['ecus29-07'] = ecu('18DA07F1', '18DAF107', 7)
+        ..ecus['motor-rear'] = ecu('18DA06F1', '18DAF106', 7)
+        ..ecus['ecus11-7B0'] = ecu('7B0', '7B8', 6);
+
+      final modules = modulesOf(
+        RecordingController.buildPlanForTesting(discoveryState: state),
+      );
+
+      expect(modules['ecus11-713']!.gatedGroupId, 'chassis');
+      expect(modules['ecus11-713']!.shutsGatedGroupIds, isNull);
+      for (final id in ['ecus29-07', 'motor-rear']) {
+        expect(modules[id]!.shutsGatedGroupIds, ['chassis'], reason: id);
+        expect(modules[id]!.gatedGroupId, isNull, reason: id);
+      }
+      expect(modules['ecus11-7B0']!.gatedGroupId, isNull);
+      expect(modules['ecus11-7B0']!.shutsGatedGroupIds, isNull);
+    });
+
+    test('every module names only the group the plan carries', () {
+      final groupIds = {for (final g in plan.gatedGroups!) g.groupId};
+      for (final module in plan.modules) {
+        expect(
+          groupIds,
+          containsAll([?module.gatedGroupId, ...?module.shutsGatedGroupIds]),
+          reason: module.moduleId,
+        );
+      }
+    });
+  });
+
   test('a module that keeps answering NO DATA is held back', () {
     expect(plan.limits.quietModuleBackoffMs, quietModuleBackoffMs);
     expect(
@@ -139,6 +225,7 @@ void main() {
       ...plan.resync,
       for (final m in plan.modules) ...m.setup,
       for (final s in plan.steps) s.command,
+      for (final g in plan.gatedGroups!) ...?g.firstReadSetup,
     ];
     for (final command in commands) {
       expect(filter.check(command), isA<GuardAllowed>(), reason: command);

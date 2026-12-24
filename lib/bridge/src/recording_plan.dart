@@ -18,6 +18,7 @@ import '../../discovery/phase_focus.dart' show EcuDidRead;
 import '../../discovery/probe.dart' show ProbeModule, ProbeStep, signalIdFor;
 import '../../settings/app_settings.dart';
 import '../vag_ppe_plan_data.dart';
+import 'gated_groups.dart';
 import 'recording_signals.dart';
 
 /// Cap on the adapter's raw reply text per read. A full ISO 15765-2
@@ -536,7 +537,11 @@ ObdPlanMessage buildRecordingPlan(
     formatVersion: 1,
     init: adapterSequence,
     resync: adapterSequence,
-    modules: [...knownModules, ...discoveredModules],
+    modules: [
+      for (final module in [...knownModules, ...discoveredModules])
+        withGatedGroups(module),
+    ],
+    gatedGroups: [chassisGatedGroup()],
     steps: [
       ...fixedSteps,
       for (final read in recurringReads) read.step(surveyIntervalMs),

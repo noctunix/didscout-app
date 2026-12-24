@@ -1929,6 +1929,12 @@ void main() {
         expect(byId['motor-rear']!.setup, contains('ATSH18DA06F1'));
         expect(byId['motor-front']!.setup, contains('ATSH18DA07F1'));
         expect(byId['hcp1']!.setup, contains('ATSH18DA0FF1'));
+        for (final id in ['motor-rear', 'motor-front']) {
+          expect(byId[id]!.shutsGatedGroupIds, ['chassis'], reason: id);
+        }
+        for (final id in ['vag29-7B', 'hcp1']) {
+          expect(byId[id]!.shutsGatedGroupIds, isNull, reason: id);
+        }
       },
     );
 

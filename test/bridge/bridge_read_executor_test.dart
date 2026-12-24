@@ -103,6 +103,54 @@ void main() {
       },
     );
 
+    test('a module of the chassis group and one that shuts it reach the '
+        'bridge with their roles, any other module without one', () async {
+      await executor.submit(
+        [
+          ProbeModule(
+            id: 'ecu1',
+            requestHeader: '70B',
+            responseHeader: '775',
+            protocol: 6,
+          ),
+          ProbeModule(
+            id: 'ecu2',
+            requestHeader: '18DA06F1',
+            responseHeader: '18DAF106',
+            protocol: 7,
+          ),
+          ProbeModule(
+            id: 'ecu3',
+            requestHeader: '710',
+            responseHeader: '77A',
+            protocol: 6,
+          ),
+          ProbeModule(
+            id: 'ecu11-713',
+            requestHeader: '713',
+            protocol: 6,
+            receiveFilter: '700',
+            receiveMask: '700',
+          ),
+        ],
+        [
+          ProbeStep(signalId: 'ecu1_22f189', command: '22F189'),
+          ProbeStep(signalId: 'ecu2_22f189', command: '22F189'),
+          ProbeStep(signalId: 'ecu3_22f189', command: '22F189'),
+          ProbeStep(signalId: 'ecu11-713_22f189', command: '22F189'),
+        ],
+      );
+
+      final modules = {for (final m in fakeNative.lastModules!) m.moduleId: m};
+      expect(modules['ecu1']!.gatedGroupId, 'chassis');
+      expect(modules['ecu1']!.shutsGatedGroupIds, isNull);
+      expect(modules['ecu2']!.gatedGroupId, isNull);
+      expect(modules['ecu2']!.shutsGatedGroupIds, ['chassis']);
+      expect(modules['ecu3']!.gatedGroupId, isNull);
+      expect(modules['ecu3']!.shutsGatedGroupIds, isNull);
+      expect(modules['ecu11-713']!.gatedGroupId, 'chassis');
+    });
+
     test('a batch rejected by native throws, queueDepth stays 0', () async {
       fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.queueFull;
       await expectLater(
