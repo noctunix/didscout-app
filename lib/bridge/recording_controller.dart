@@ -597,8 +597,7 @@ class RecordingController extends ChangeNotifier {
   /// to the session's marker sidecar file once one exists. Entering or
   /// leaving [MarkerPhase.charge] arms/disarms the charging-round reminder;
   /// [phase]'s focus ECUs replace the previous phase's in discovery and
-  /// focus sampling, and discovery scans the chassis ECUs again whatever
-  /// pause it had them in.
+  /// focus sampling.
   void addPhase(MarkerPhase phase) {
     markers.addPhase(phase);
     _chargeReminder.phaseChanged(phase);
@@ -607,8 +606,7 @@ class RecordingController extends ChangeNotifier {
     }
     _discoveryEngine
       ?..handlePhaseChange()
-      ..focusRequestHeaders = _focusRequestHeaders
-      ..gatedRequestHeaders = chassisGatedRequestHeaders;
+      ..focusRequestHeaders = _focusRequestHeaders;
     _focusMoverCursor = 0;
     _focusRestCursor = 0;
     _scheduleTestplanRun();
@@ -830,7 +828,9 @@ class RecordingController extends ChangeNotifier {
     final (modules, steps) = probeBatch(_experimentReads);
     _seriesPending = {for (final step in steps) step.signalId};
     _seriesDeadline = _now().add(
-      defaultBatchDeadlineBase + defaultBatchDeadlinePerStep * steps.length,
+      defaultBatchDeadlineBase +
+          defaultBatchDeadlinePerStep * steps.length +
+          _experimentBurstWait,
     );
     _seriesQueuing = true;
     try {
@@ -890,6 +890,15 @@ class RecordingController extends ChangeNotifier {
     unawaited(_appendLatestMarker());
   }
 
+  /// What the deadline of [_experimentReads] grows by because one of them
+  /// addresses a chassis ECU and waits for that group's next burst.
+  Duration get _experimentBurstWait =>
+      _experimentReads.any(
+        (read) => isChassisGatedRequestHeader(read.requestHeader),
+      )
+      ? gatedBatchDeadlineExtra
+      : Duration.zero;
+
   /// Records the marker that starts the [stage] capture of [experiment]
   /// (`before`, `after` or `undone`) and queues [_experimentReads] for it.
   /// The capture completes once every read has returned
@@ -915,7 +924,8 @@ class RecordingController extends ChangeNotifier {
       },
       deadline: _now().add(
         defaultBatchDeadlineBase +
-            defaultBatchDeadlinePerStep * _experimentReads.length,
+            defaultBatchDeadlinePerStep * _experimentReads.length +
+            _experimentBurstWait,
       ),
     );
     _experimentCapture = capture;
@@ -1733,6 +1743,9 @@ class RecordingController extends ChangeNotifier {
           receivedAtEpochMs == _tyreProbeSeenAtEpochMs) {
         return;
       }
+      // An answer fetched while the recording stopped must not refill
+      // what stopping cleared.
+      if (_tyreWatchTimer == null) return;
       _tyreProbeSeenAtEpochMs = receivedAtEpochMs;
       _holdTyreExchange(exchange);
     } catch (_) {

@@ -644,8 +644,8 @@ void main() {
     await controller.stop();
   });
 
-  test('the discovery engine knows the chassis ECUs as gated, and both the '
-      'start and a phase change end an asleep pause of one', () async {
+  test('the discovery engine knows the chassis ECUs as gated, and the start '
+      'ends an asleep pause of one, a phase change does not', () async {
     DateTime inTwoHours() =>
         DateTime.now().toUtc().add(const Duration(hours: 2));
     persistedState = DiscoveryState(
@@ -676,13 +676,14 @@ void main() {
     expect(airbag.asleepUntil, isNull);
     expect(airbag.noDataStreak, 0);
 
+    final pause = inTwoHours();
     airbag
-      ..asleepUntil = inTwoHours()
+      ..asleepUntil = pause
       ..noDataStreak = 3;
     controller.addPhase(MarkerPhase.drive);
 
-    expect(airbag.asleepUntil, isNull);
-    expect(airbag.noDataStreak, 0);
+    expect(airbag.asleepUntil, pause);
+    expect(airbag.noDataStreak, 3);
 
     await controller.stop();
   });
@@ -1216,6 +1217,52 @@ void main() {
       // 30 s plus 2 s per read; still within the speed's freshness window.
       offset = const Duration(seconds: 37);
       await waitFor(() => controller.experimentRun is ExperimentAwaitingAction);
+
+      await controller.stop();
+    });
+
+    test('a capture with a read on a chassis ECU waits for that ECU\'s next '
+        'burst', () async {
+      const columnSignal = 'steering-column_22';
+      var offset = Duration.zero;
+      String? respondAsColumn(ObdStepMessage step) => switch (step.signalId) {
+        '${columnSignal}2a00' => '776 04 62 2A 00 05',
+        final id when id.startsWith(columnSignal) => '776 03 7F 22 31',
+        _ => null,
+      };
+      fakeNative
+        ..respondToOneShot = respondAsColumn
+        ..liveStateResult = _liveStateWithSpeed(0)
+        ..unanswered.add('${columnSignal}2a01');
+      persistedState = DiscoveryState(
+        ecus: {
+          'steering-column': _namedEcu('70C', '776', 'Steering column', {
+            '2A00',
+            '2A01',
+          }),
+        },
+      );
+      final controller = makeController(
+        clock: () => DateTime.now().add(offset),
+      );
+      controller.addPhase(MarkerPhase.park);
+      await controller.start();
+      await waitFor(() => controller.experimentSuggestions.isNotEmpty);
+
+      controller.startExperiment('steering-wheel-heating');
+      await waitFor(
+        () => switch (controller.experimentRun) {
+          ExperimentCapturing(:final answered, :final total) =>
+            answered == total - 1,
+          _ => false,
+        },
+      );
+
+      // Past the 30 s plus 2 s per read any other ECU gets, still within
+      // the speed's freshness window.
+      offset = const Duration(seconds: 45);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(controller.experimentRun, isA<ExperimentCapturing>());
 
       await controller.stop();
     });
