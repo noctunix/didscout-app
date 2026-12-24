@@ -15,9 +15,8 @@ const int phantomEcu11RequestId = 0x700;
 /// Module id a sweep hit at [phantomEcu11RequestId] was persisted under.
 const String phantomEcu11EcuId = 'ecus11-700';
 
-/// Request header of the tyre pressure ECU. It only answers once it has not
-/// been addressed for about 100 s, and every access restarts that pause, so
-/// only the recording's own tyre reads may address it.
+/// Request header of the tyre pressure ECU, which only the recording's own
+/// tyre reads address.
 const String tyreRequestHeader = '70B';
 
 /// 11-bit manufacturer-ECU request ids: 0x700-0x7EF, excluding the
