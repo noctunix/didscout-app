@@ -148,9 +148,10 @@ const List<Experiment> experimentCatalog = [
     instruction:
         'Switch the A/C on and off, about $suggestedSeriesToggles times in '
         'all, 20 s or more apart, and tap Toggled the moment you press the '
-        'button. Start with the car parked and not charging.',
+        'button. Parked and not charging is best: only then does the '
+        'battery current show the compressor.',
     undoInstruction: 'Leave the A/C the way it was when you started.',
-    phases: _parked,
+    phases: _parkedOrCharging,
     targetHeaders: ['767', '742', '17FC007B'],
     watch: [
       // Climate: the status DIDs that moved in the earlier A/C runs.

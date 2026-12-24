@@ -160,6 +160,7 @@ void main() {
         'door-rear-left',
         'door-rear-right',
         'climate-setpoint',
+        'climate-ac',
         'climate-fan',
         'preconditioning',
         'seat-heating',
@@ -191,7 +192,10 @@ void main() {
       expect(idsFor(MarkerPhase.park, const {'70C'}), [
         'steering-wheel-heating',
       ]);
-      expect(idsFor(MarkerPhase.charge, const {'742'}), ['preconditioning']);
+      expect(idsFor(MarkerPhase.charge, const {'742'}), [
+        'climate-ac',
+        'preconditioning',
+      ]);
       expect(idsFor(MarkerPhase.park, const {'18DA06F1'}), [
         'recuperation-level',
       ]);
@@ -444,7 +448,8 @@ void main() {
         '${read.requestHeader}/${read.did}',
     ];
 
-    test('only the A/C experiment is a series, and only while parked', () {
+    test('only the A/C experiment is a series, offered parked or '
+        'charging', () {
       expect(
         [
           for (final e in experimentCatalog)
@@ -452,7 +457,7 @@ void main() {
         ],
         ['climate-ac'],
       );
-      expect(ac.phases, {MarkerPhase.park});
+      expect(ac.phases, {MarkerPhase.park, MarkerPhase.charge});
     });
 
     test('reads the found watch DIDs per ECU in watch order and nothing '
