@@ -126,13 +126,15 @@ class BridgeReadExecutor implements ReadExecutor {
         'not a known wire protocol (6 or 7)',
       );
     }
-    return withGatedGroups(
-      ObdModuleMessage(
-        moduleId: module.id,
-        protocol: module.protocol,
-        setup: _moduleSetupCommands(module, protocol),
-      ),
+    final bridgeModule = ObdModuleMessage(
+      moduleId: module.id,
+      protocol: module.protocol,
+      setup: _moduleSetupCommands(module, protocol),
+      gatedGroupId: module.gatedGroupId,
     );
+    return module.gatedGroupId == null
+        ? withGatedGroups(bridgeModule)
+        : bridgeModule;
   }
 
   /// Builds a module's adapter setup sequence. A module with a known

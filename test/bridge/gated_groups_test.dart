@@ -17,6 +17,9 @@ ObdModuleMessage _module(
 );
 
 void main() {
+  setUp(learnedChassisRequestHeaders.clear);
+  tearDown(learnedChassisRequestHeaders.clear);
+
   group('withGatedGroups', () {
     test('a module addressing a chassis ECU belongs to the group', () {
       for (final header in ['70B', '712', '713', '715', '70C', '753', '756']) {
@@ -49,6 +52,22 @@ void main() {
       ]) {
         expect(withGatedGroups(module), same(module));
       }
+    });
+
+    test('a module addressing an ECU learned to be a chassis ECU belongs to '
+        'the group, and no longer once that is forgotten', () {
+      final module = _module(ObdProtocol.elevenBitCan, '7A1', '7A9');
+      expect(withGatedGroups(module), same(module));
+
+      learnedChassisRequestHeaders.add('7A1');
+      final learned = withGatedGroups(module);
+
+      expect(learned.gatedGroupId, 'chassis');
+      expect(learned.shutsGatedGroupIds, isNull);
+      expect(learned.setup, module.setup);
+
+      learnedChassisRequestHeaders.clear();
+      expect(withGatedGroups(module), same(module));
     });
 
     test('the flow control header alone gives a module no role', () {
@@ -127,5 +146,16 @@ void main() {
     expect(isChassisGatedRequestHeader('70b'), isTrue);
     expect(isChassisGatedRequestHeader('710'), isFalse);
     expect(isChassisGatedRequestHeader('18DA06F1'), isFalse);
+  });
+
+  test('a learned chassis request header is recognised in either letter '
+      'case', () {
+    expect(isChassisGatedRequestHeader('7A1'), isFalse);
+
+    learnedChassisRequestHeaders.add('7A1');
+
+    expect(isChassisGatedRequestHeader('7A1'), isTrue);
+    expect(isChassisGatedRequestHeader('7a1'), isTrue);
+    expect(isChassisGatedRequestHeader('7A2'), isFalse);
   });
 }

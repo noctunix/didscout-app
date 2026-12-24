@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:didscout_app/discovery/did_order.dart';
 import 'package:didscout_app/discovery/discovery_engine.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
+import 'package:didscout_app/discovery/inventory.dart';
 import 'package:didscout_app/discovery/probe.dart';
 import 'package:didscout_app/discovery/scout_status.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -3556,6 +3557,424 @@ void main() {
       await settleDiscovery();
 
       expect(submittedModules(executor), {'steering', 'brakes', 'plain'});
+
+      engine.dispose();
+    });
+  });
+
+  group('11-bit sweep through a gated group', () {
+    /// An engine that sweeps the 11-bit stage through the group `chassis`,
+    /// with the 29-bit stages done and `plain` at `7A1` as its only ECU, so
+    /// that `701` is the first address to probe. [swept] are the addresses
+    /// swept before.
+    DiscoveryEngine sweeping(
+      FakeExecutor executor, {
+      Future<void> Function(Duration)? delay,
+      int? minQueueDepth,
+      Set<String> swept = const {},
+    }) {
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: DiscoveryState(
+          inventoryStagesDone: {'ecus29', 'vag29'},
+          inventorySwept: {
+            'ecus11': {...swept},
+          },
+        ),
+        onHit: (_, _, _) {},
+        delay: delay,
+        minQueueDepth: minQueueDepth,
+      )..sweepGatedGroupId = 'chassis';
+      engine.state.ecus
+        ..clear()
+        ..['plain'] = EcuInfo(
+          requestHeader: '7A1',
+          responseHeader: '7A9',
+          protocol: 6,
+          identification: {'F197': 'Test'},
+        );
+      return engine;
+    }
+
+    /// Answers the sweep probe of each module id in [probes] with its
+    /// status, every other sweep probe with NO DATA and every other read
+    /// positively.
+    ProbeResult Function(ProbeStep) answering(
+      Map<String, ProbeStatus> probes,
+    ) => (step) {
+      final moduleId = moduleIdOf(step.signalId);
+      return ProbeResult(
+        signalId: step.signalId,
+        status: moduleId.startsWith('ecu11-')
+            ? probes[moduleId] ?? const ProbeNoData()
+            : const ProbeOk(),
+        payload: step.signalId == 'ecus11-701_22f197'
+            ? 'Chassis 9'.codeUnits
+            : null,
+        responderHeader: moduleId == 'ecu11-701' ? '709' : null,
+        at: now,
+      );
+    };
+
+    List<String> sweepProbes(FakeExecutor executor) => [
+      for (final module in executor.submittedModules)
+        if (module.id.startsWith('ecu11-')) module.id,
+    ];
+
+    Iterable<ProbeStep> stepsOn(FakeExecutor executor, String moduleId) =>
+        executor.submittedSteps.where(
+          (step) => moduleIdOf(step.signalId) == moduleId,
+        );
+
+    test('a stationary pump submits one probe as a read of the group and a '
+        'discovery round along with it', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      final engine = sweeping(executor);
+
+      await engine.pump(stationary: true, now: now);
+
+      final probe = executor.submittedModules.singleWhere(
+        (module) => module.id.startsWith('ecu11-'),
+      );
+      expect(probe.id, 'ecu11-701');
+      expect(probe.requestHeader, '701');
+      expect(probe.responseHeader, isNull);
+      expect(probe.receiveFilter, '700');
+      expect(probe.receiveMask, '700');
+      expect(probe.gatedGroupId, 'chassis');
+      expect(stepsOn(executor, 'ecu11-701').map((step) => step.command), [
+        '22F189',
+      ]);
+      expect(stepsOn(executor, 'plain'), hasLength(16));
+      expect(engine.state.inventoryStagesDone, isNot(contains('ecus11')));
+
+      engine.dispose();
+    });
+
+    test('no second probe is submitted while the first is out, and the one '
+        'waiting for its burst does not keep pump from its rounds', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      executor.droppedSignalIds.add(signalIdFor('ecu11-701', '22F189'));
+      final engine = sweeping(
+        executor,
+        delay: (_) => Completer<void>().future,
+        minQueueDepth: 1,
+      );
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+      expect(executor.queueDepth, 1);
+      expect(stepsOn(executor, 'plain'), hasLength(16));
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(sweepProbes(executor), ['ecu11-701']);
+      expect(stepsOn(executor, 'plain'), hasLength(32));
+      expect(engine.state.inventorySwept['ecus11'], isEmpty);
+
+      engine.dispose();
+    });
+
+    test('a probe waits three minutes longer for its result than a read on '
+        'an ungated ECU, and one without a result by then is probed '
+        'again', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      executor.droppedSignalIds.add(signalIdFor('ecu11-701', '22F189'));
+      final waits = <Duration>[];
+      final timers = <Completer<void>>[];
+      final engine = sweeping(
+        executor,
+        delay: (duration) {
+          waits.add(duration);
+          timers.add(Completer<void>());
+          return timers.last.future;
+        },
+      );
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+      expect(waits.first, const Duration(seconds: 30 + 2 * 1 + 180));
+
+      for (final timer in timers) {
+        timer.complete();
+      }
+      await settleDiscovery();
+      expect(engine.state.inventorySwept['ecus11'], isEmpty);
+
+      executor.droppedSignalIds.clear();
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(sweepProbes(executor), ['ecu11-701', 'ecu11-701']);
+      expect(engine.state.inventorySwept['ecus11'], {'701'});
+
+      engine.dispose();
+    });
+
+    test('an answer that shows no ECU marks the address swept, and the next '
+        'pump probes the next one', () async {
+      for (final status in <ProbeStatus>[
+        const ProbeNoData(),
+        const ProbeNrc(0x11),
+        const ProbeNrc(0x7F),
+        const ProbeTimeout(),
+        const ProbeOverflow(),
+      ]) {
+        final executor = FakeExecutor()
+          ..respond = answering({'ecu11-701': status});
+        final engine = sweeping(executor);
+
+        await engine.pump(stationary: true, now: now);
+        await settleDiscovery();
+
+        expect(engine.state.inventorySwept['ecus11'], {
+          '701',
+        }, reason: '$status');
+        expect(engine.state.ecus.keys, ['plain'], reason: '$status');
+        expect(engine.state.gatedRequestHeaders, isEmpty, reason: '$status');
+
+        await engine.pump(stationary: true, now: now);
+        await settleDiscovery();
+
+        expect(sweepProbes(executor), ['ecu11-701', 'ecu11-702']);
+        expect(engine.state.inventorySwept['ecus11'], {'701', '702'});
+
+        engine.dispose();
+      }
+    });
+
+    test('an answer that shows an ECU makes its header gated, then the ECU '
+        'is identified by reads of the group and recorded', () async {
+      for (final status in <ProbeStatus>[
+        const ProbeOk(),
+        const ProbeNrc(0x31),
+      ]) {
+        final executor = FakeExecutor()
+          ..respond = answering({'ecu11-701': status});
+        final engine = sweeping(executor);
+        final found = <String>[];
+        int? identificationReadsWhenFound;
+        engine.onGatedEcuFound = (requestHeader) {
+          found.add(requestHeader);
+          identificationReadsWhenFound = stepsOn(executor, 'ecus11-701').length;
+        };
+
+        await engine.pump(stationary: true, now: now);
+        await settleDiscovery();
+
+        expect(found, ['701'], reason: '$status');
+        expect(identificationReadsWhenFound, 0);
+        expect(engine.state.gatedRequestHeaders, {'701'});
+        expect(engine.gatedRequestHeaders, {'701'});
+        final ecu = engine.state.ecus['ecus11-701']!;
+        expect(ecu.requestHeader, '701');
+        expect(ecu.responseHeader, '709');
+        expect(ecu.protocol, 6);
+        expect(ecu.identification, {
+          'F187': 'OK',
+          'F189': 'OK',
+          'F191': 'OK',
+          'F197': 'Chassis 9',
+        });
+        // Identification precedes the ECU's record and so any scan slice.
+        expect(
+          stepsOn(executor, 'ecus11-701').take(4).map((step) => step.command),
+          ['22F187', '22F189', '22F191', '22F197'],
+        );
+        final identification = executor.submittedModules
+            .where((module) => module.id == 'ecus11-701')
+            .take(4);
+        for (final module in identification) {
+          expect(module.gatedGroupId, 'chassis');
+          expect(module.requestHeader, '701');
+          expect(module.responseHeader, '709');
+        }
+        expect(engine.state.inventorySwept['ecus11'], {'701'});
+        expect(
+          engine.eventLog.where(
+            (event) =>
+                event.kind == ScoutEventKind.inventoryStep &&
+                event.ecuId == 'ecus11-701',
+          ),
+          hasLength(1),
+        );
+
+        // Named and not blocklisted, yet gated: scanned at standstill only.
+        engine.state.ecus.remove('plain');
+        expect(
+          engine.selectNextEcuForScan(stationary: false, now: now),
+          isNull,
+        );
+        expect(
+          engine.selectNextEcuForScan(stationary: true, now: now),
+          'ecus11-701',
+        );
+
+        engine.dispose();
+      }
+    });
+
+    test('a probe cancelled or lost to the transport leaves its address to '
+        'be probed again', () async {
+      for (final status in <ProbeStatus>[
+        const ProbeCancelled(),
+        const ProbeTransportError(),
+      ]) {
+        final executor = FakeExecutor()
+          ..respond = answering({'ecu11-701': status});
+        final engine = sweeping(executor);
+
+        await engine.pump(stationary: true, now: now);
+        await settleDiscovery();
+        expect(
+          engine.state.inventorySwept['ecus11'],
+          isEmpty,
+          reason: '$status',
+        );
+
+        await engine.pump(stationary: true, now: now);
+        await settleDiscovery();
+
+        expect(sweepProbes(executor), ['ecu11-701', 'ecu11-701']);
+        expect(engine.state.inventoryStagesDone, isNot(contains('ecus11')));
+
+        engine.dispose();
+      }
+    });
+
+    test('nothing is probed while moving', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      final engine = sweeping(executor);
+
+      await engine.pump(stationary: false, now: now);
+      await settleDiscovery();
+
+      expect(sweepProbes(executor), isEmpty);
+      expect(stepsOn(executor, 'plain'), hasLength(16));
+
+      engine.dispose();
+    });
+
+    test('the stage is done once no address is left to probe', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      final engine = sweeping(
+        executor,
+        swept: {
+          for (final id in ecu11RequestIds)
+            if (id != 0x7EF) hex3(id),
+        },
+      );
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+      expect(sweepProbes(executor), ['ecu11-7EF']);
+      expect(engine.state.inventoryStagesDone, isNot(contains('ecus11')));
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+      expect(engine.state.inventoryStagesDone, contains('ecus11'));
+      expect(
+        engine.eventLog
+            .where((event) => event.kind == ScoutEventKind.inventoryStep)
+            .map((event) => event.detail),
+        ['ecus11: done'],
+      );
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+      expect(sweepProbes(executor), ['ecu11-7EF']);
+
+      engine.dispose();
+    });
+
+    test('a stage without an address to probe is done with a swept entry, '
+        'so that it stays done when the state is loaded', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      final engine = sweeping(executor);
+      engine.state.inventorySwept.clear();
+      for (final id in ecu11RequestIds) {
+        engine.state.ecus['known-${hex3(id)}'] = EcuInfo(
+          requestHeader: hex3(id),
+          protocol: 6,
+        );
+      }
+
+      await engine.pump(stationary: true, now: now);
+
+      expect(sweepProbes(executor), isEmpty);
+      expect(engine.state.inventoryStagesDone, contains('ecus11'));
+      expect(engine.state.inventorySwept['ecus11'], isEmpty);
+
+      engine.dispose();
+    });
+
+    test('a probe answered after cancel records nothing', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      final probeId = signalIdFor('ecu11-701', '22F189');
+      executor.droppedSignalIds.add(probeId);
+      final engine = sweeping(executor, delay: (_) => Completer<void>().future);
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      engine.cancel();
+      executor.deliver(
+        ProbeResult(
+          signalId: probeId,
+          status: const ProbeOk(),
+          responderHeader: '709',
+          at: now,
+        ),
+      );
+      await settleDiscovery();
+
+      expect(engine.state.ecus.keys, ['plain']);
+      expect(engine.state.gatedRequestHeaders, isEmpty);
+      expect(engine.state.inventorySwept['ecus11'], isEmpty);
+      expect(stepsOn(executor, 'ecus11-701'), isEmpty);
+
+      engine.dispose();
+    });
+
+    test('a sweep cancelled while it identifies a found ECU records neither '
+        'the ECU nor the address', () async {
+      final executor = FakeExecutor();
+      late final DiscoveryEngine engine;
+      final answer = answering({'ecu11-701': const ProbeOk()});
+      executor.respond = (step) {
+        if (step.signalId == signalIdFor('ecus11-701', '22F187')) {
+          engine.cancel();
+        }
+        return answer(step);
+      };
+      engine = sweeping(executor);
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(engine.state.ecus.containsKey('ecus11-701'), isFalse);
+      expect(engine.state.inventorySwept['ecus11'], isEmpty);
+      expect(stepsOn(executor, 'ecus11-701').map((step) => step.command), [
+        '22F187',
+      ]);
+
+      engine.dispose();
+    });
+
+    test('without a group the stage is swept in awaited chunks', () async {
+      final executor = FakeExecutor()..respond = answering(const {});
+      final engine = sweeping(executor)..sweepGatedGroupId = null;
+
+      await engine.pump(stationary: true, now: now);
+
+      expect(sweepProbes(executor), hasLength(ecu11RequestIds.length - 1));
+      expect(
+        executor.submittedModules.where(
+          (module) => module.gatedGroupId != null,
+        ),
+        isEmpty,
+      );
+      expect(engine.state.inventoryStagesDone, contains('ecus11'));
 
       engine.dispose();
     });

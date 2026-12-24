@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:didscout_app/bridge/bridge_read_executor.dart';
 import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/bridge/recording_controller.dart';
+import 'package:didscout_app/bridge/src/gated_groups.dart';
 import 'package:didscout_app/discovery/did_stability.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/discovery/discovery_ui_state.dart';
@@ -45,6 +46,7 @@ class _FakeNativeObdApi extends NativeObdApi {
   ObdRecordingStateMessage? recordingStateResult;
   ObdStartRecordingRequest? lastStartRecordingRequest;
 
+  final List<ObdModuleMessage> enqueuedModules = [];
   final List<ObdStepMessage> enqueuedSteps = [];
   final List<List<ObdStepMessage>> enqueuedBatches = [];
   BridgeReadExecutor? Function()? executorGetter;
@@ -106,6 +108,7 @@ class _FakeNativeObdApi extends NativeObdApi {
     if (steps.length == 1 && steps.single.signalId == finSignalId) {
       return ObdOneShotEnqueueResultMessage.accepted;
     }
+    enqueuedModules.addAll(modules);
     enqueuedSteps.addAll(steps);
     enqueuedBatches.add(steps);
     final respond = respondToOneShot;
@@ -257,6 +260,7 @@ void main() {
   }
 
   setUp(() async {
+    learnedChassisRequestHeaders.clear();
     tempDir = await Directory.systemTemp.createTemp('didscout_discovery_');
     fakeNative = _FakeNativeObdApi();
     persistedState = null;
@@ -266,6 +270,7 @@ void main() {
 
   tearDown(() async {
     await tempDir.delete(recursive: true);
+    learnedChassisRequestHeaders.clear();
   });
 
   test(
@@ -663,6 +668,7 @@ void main() {
     await controller.start();
 
     final engine = controller.discoveryEngineForTesting!;
+    expect(engine.sweepGatedGroupId, 'chassis');
     expect(engine.gatedRequestHeaders, {
       '70B',
       '712',
@@ -686,6 +692,109 @@ void main() {
     expect(airbag.noDataStreak, 3);
 
     await controller.stop();
+  });
+
+  test('an ECU the state knows to be gated is a chassis ECU for the engine, '
+      'the plan and the one-shot batches of the recording, and so is one '
+      'the engine finds', () async {
+    persistedState = DiscoveryState(
+      gatedRequestHeaders: {'7A1'},
+      ecus: {
+        'ecus11-7A1': _namedEcu('7A1', '7A9', 'Chassis 9', {'2A00'}),
+        'ecus11-7A2': _namedEcu('7A2', '7AA', 'Body 9', {'2A00'}),
+      },
+    );
+    // Left over from an earlier recording of another state.
+    learnedChassisRequestHeaders.add('7A2');
+    final controller = makeController(settings: _focusOnlySettings);
+    await controller.start();
+
+    final engine = controller.discoveryEngineForTesting!;
+    expect(engine.gatedRequestHeaders, {
+      '70B',
+      '712',
+      '713',
+      '715',
+      '70C',
+      '753',
+      '756',
+      '7A1',
+    });
+    final planModules = {
+      for (final module in fakeNative.lastStartRecordingRequest!.plan.modules)
+        module.moduleId: module,
+    };
+    expect(planModules['ecus11-7A1']!.gatedGroupId, 'chassis');
+    expect(planModules['ecus11-7A2']!.gatedGroupId, isNull);
+    expect(learnedChassisRequestHeaders, {'7A1'});
+
+    engine.onGatedEcuFound!('7B2');
+    const found = ProbeModule(
+      id: 'ecus11-7B2',
+      requestHeader: '7B2',
+      responseHeader: '7BA',
+      protocol: 6,
+    );
+    await controller.discoveryExecutorForTesting!.submit(
+      [found],
+      [ProbeStep(signalId: 'ecus11-7B2_22f189', command: '22F189')],
+    );
+
+    expect(
+      fakeNative.enqueuedModules
+          .singleWhere((module) => module.moduleId == 'ecus11-7B2')
+          .gatedGroupId,
+      'chassis',
+    );
+
+    await controller.stop();
+  });
+
+  test('the 11-bit sweep runs through the chassis group, and an ECU it '
+      'finds is read in that group from its identification on', () async {
+    fakeNative.liveStateResult = _liveStateWithSpeed(0);
+    fakeNative.respondToOneShot = (step) => switch (step.moduleId) {
+      'ecu11-701' => '709 04 62 F1 89 41',
+      'ecus11-701' when step.command == '22F197' => '709 06 62 F1 97 41 42 43',
+      _ => null,
+    };
+    persistedState = DiscoveryState(inventoryStagesDone: {'ecus29', 'vag29'});
+    final controller = makeController();
+    await controller.start();
+    await waitFor(
+      () =>
+          controller.discoveryEngineForTesting?.state.ecus['ecus11-701'] !=
+          null,
+    );
+
+    final state = controller.discoveryEngineForTesting!.state;
+    expect(state.ecus['ecus11-701']!.responseHeader, '709');
+    expect(state.ecus['ecus11-701']!.f197Name, 'ABC');
+    expect(state.gatedRequestHeaders, {'701'});
+    expect(learnedChassisRequestHeaders, {'701'});
+    final sweepModules = fakeNative.enqueuedModules.where(
+      (module) => module.moduleId.startsWith('ecu11-'),
+    );
+    expect(sweepModules, isNotEmpty);
+    for (final module in [
+      ...sweepModules,
+      ...fakeNative.enqueuedModules.where(
+        (module) => module.moduleId == 'ecus11-701',
+      ),
+    ]) {
+      expect(module.gatedGroupId, 'chassis', reason: module.moduleId);
+      expect(module.shutsGatedGroupIds, isNull, reason: module.moduleId);
+    }
+    expect(
+      fakeNative.enqueuedSteps
+          .where((step) => step.moduleId == 'ecus11-701')
+          .take(4)
+          .map((step) => step.command),
+      ['22F187', '22F189', '22F191', '22F197'],
+    );
+
+    await controller.stop();
+    expect(savedStates.last.gatedRequestHeaders, {'701'});
   });
 
   test('the answer to a tyre slot read belongs to the tyre batch waiting '

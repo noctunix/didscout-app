@@ -67,8 +67,9 @@ const Duration defaultBatchDeadlinePerStep = Duration(seconds: 2);
 const Duration defaultBatchDeadlineBase = Duration(seconds: 30);
 
 /// Added to the result-wait deadline of reads on an ECU in
-/// [DiscoveryEngine.gatedRequestHeaders]: such a read can wait about a
-/// minute for the next burst, and several such ECUs share one burst.
+/// [DiscoveryEngine.gatedRequestHeaders] and of the probes of a sweep
+/// through [DiscoveryEngine.sweepGatedGroupId]: such a read can wait about
+/// a minute for the next burst, and several such ECUs share one burst.
 const Duration gatedBatchDeadlineExtra = Duration(minutes: 3);
 
 /// Most slices on ECUs in [DiscoveryEngine.gatedRequestHeaders] that are
@@ -334,27 +335,52 @@ class DiscoveryEngine {
   Set<String> _gatedRequestHeaders = const {};
 
   /// Request headers of the ECUs the vehicle admits only in bursts, while
-  /// certain other ECUs are left alone; empty unless set. A read on one of
-  /// them waits in the executor's queue for the next burst, so its results
-  /// get [gatedBatchDeadlineExtra] more time, [pump] keeps at most
+  /// certain other ECUs are left alone: the ones set here and
+  /// [DiscoveryState.gatedRequestHeaders], those a sweep through
+  /// [sweepGatedGroupId] found. A read on one of them waits in the
+  /// executor's queue for the next burst, so its results get
+  /// [gatedBatchDeadlineExtra] more time, [pump] keeps at most
   /// [maxGatedSlicesInFlight] slices on such ECUs in flight and does not
   /// count their waiting steps as a filled queue. Every burst holds those
   /// other ECUs back for several seconds, the ones with speed and odometer
   /// among them, so these ECUs are scanned only at standstill, whatever
   /// their names. Setting it wakes these ECUs ([wakeGatedEcus]).
-  Set<String> get gatedRequestHeaders => _gatedRequestHeaders;
+  Set<String> get gatedRequestHeaders => {
+    ..._gatedRequestHeaders,
+    ...state.gatedRequestHeaders,
+  };
 
   set gatedRequestHeaders(Set<String> requestHeaders) {
     _gatedRequestHeaders = requestHeaders;
     wakeGatedEcus();
   }
 
+  /// The gated group whose bursts the 11-bit inventory stage sweeps
+  /// through, or null to sweep it in awaited chunks like the 29-bit
+  /// stages. An ECU of such a group is reachable only in its bursts, so a
+  /// probe sent at any other time misses it. A probe that draws no answer
+  /// ends the burst it is read in, so [pump] has one probe out at a time
+  /// and does not wait for it: the sweep takes one burst per address. An
+  /// ECU found this way joins [gatedRequestHeaders]. [runEcu11Inventory]
+  /// sweeps in chunks either way.
+  String? sweepGatedGroupId;
+
+  /// Called with the request header of an ECU the sweep through
+  /// [sweepGatedGroupId] found, before its identification reads are
+  /// submitted.
+  void Function(String requestHeader)? onGatedEcuFound;
+
+  /// Whether the sweep through [sweepGatedGroupId] has a read out with
+  /// [executor]: the probe of one address or, once that found an ECU, one
+  /// of its identification reads.
+  bool _gatedSweepInFlight = false;
+
   /// Ends the asleep pause of every ECU in [gatedRequestHeaders] and resets
   /// its NO DATA streak: such an ECU also leaves requests unanswered while
   /// it is shut out, which says nothing about whether it sleeps.
   void wakeGatedEcus() {
     for (final ecu in state.ecus.values) {
-      if (_gatedRequestHeaders.contains(ecu.requestHeader)) {
+      if (_isGatedHeader(ecu.requestHeader)) {
         ecu
           ..asleepUntil = null
           ..noDataStreak = 0;
@@ -362,13 +388,18 @@ class DiscoveryEngine {
     }
   }
 
-  bool _isGated(String ecuId) =>
-      _gatedRequestHeaders.contains(state.ecus[ecuId]?.requestHeader);
+  bool _isGatedHeader(String? requestHeader) =>
+      _gatedRequestHeaders.contains(requestHeader) ||
+      state.gatedRequestHeaders.contains(requestHeader);
 
-  /// Steps of the in-flight slices on ECUs in [gatedRequestHeaders] that
-  /// have no result yet.
+  bool _isGated(String ecuId) =>
+      _isGatedHeader(state.ecus[ecuId]?.requestHeader);
+
+  /// Steps waiting for a burst without a result yet: those of the
+  /// in-flight slices on ECUs in [gatedRequestHeaders] and the read a
+  /// sweep through [sweepGatedGroupId] has out.
   int get _gatedStepsWaiting {
-    var steps = 0;
+    var steps = _gatedSweepInFlight ? 1 : 0;
     for (final MapEntry(key: ecuId, value: slice) in _inFlight.entries) {
       if (_isGated(ecuId)) {
         steps += slice.remaining.length;
@@ -627,7 +658,7 @@ class DiscoveryEngine {
         _awaitAndFinalizeSlice(
           slice,
           completers,
-          _deadlineFor(queuedSteps, state.ecus[slice.ecuId]!.requestHeader),
+          _deadlineFor(queuedSteps, gated: _isGated(slice.ecuId)),
           now,
         ),
     ];
@@ -746,14 +777,13 @@ class DiscoveryEngine {
     );
   }
 
-  /// How long the results of reads on the ECU at [requestHeader] may take
-  /// with [queuedSteps] steps queued ahead of or with them.
-  Duration _deadlineFor(int queuedSteps, String? requestHeader) =>
+  /// How long the results of reads may take with [queuedSteps] steps
+  /// queued ahead of or with them; [gated] tells whether they wait for a
+  /// burst.
+  Duration _deadlineFor(int queuedSteps, {required bool gated}) =>
       batchDeadlineBase +
       batchDeadlinePerStep * queuedSteps +
-      (_gatedRequestHeaders.contains(requestHeader)
-          ? gatedBatchDeadlineExtra
-          : Duration.zero);
+      (gated ? gatedBatchDeadlineExtra : Duration.zero);
 
   Future<ProbeResult?> _awaitStepOrDeadline(
     String signalId,
@@ -776,12 +806,12 @@ class DiscoveryEngine {
   /// Submits [steps] against [modules] and awaits every result, up to a
   /// deadline of [batchDeadlineBase] plus [batchDeadlinePerStep] per step
   /// queued ahead of or with them, plus [gatedBatchDeadlineExtra] for a
-  /// step on an ECU in [gatedRequestHeaders];
-  /// used by the sequential inventory/identification flows, which (unlike
-  /// discovery batches) have no per-DID scan state to finalize and simply
-  /// want every step's answer or null. Retries a rejected submit after
-  /// [submitBackoff] until the executor accepts or [cancel] runs, same as
-  /// [_submitRound].
+  /// step on an ECU in [gatedRequestHeaders] or on a module that names its
+  /// gated group; used by the sequential inventory/identification flows,
+  /// which (unlike discovery batches) have no per-DID scan state to
+  /// finalize and simply want every step's answer or null. Retries a
+  /// rejected submit after [submitBackoff] until the executor accepts or
+  /// [cancel] runs, same as [_submitRound].
   Future<List<ProbeResult?>> _submitAndAwait(
     List<ProbeModule> modules,
     List<ProbeStep> steps,
@@ -817,15 +847,20 @@ class DiscoveryEngine {
     }
 
     final queuedSteps = queuedAhead + steps.length;
-    final requestHeaders = {
-      for (final module in modules) module.id: module.requestHeader,
+    final gatedModuleIds = {
+      for (final module in modules)
+        if (module.gatedGroupId != null || _isGatedHeader(module.requestHeader))
+          module.id,
     };
     return Future.wait([
       for (final step in steps)
         _awaitStepOrDeadline(
           step.signalId,
           completers[step.signalId]!,
-          _deadlineFor(queuedSteps, requestHeaders[moduleIdOf(step.signalId)]),
+          _deadlineFor(
+            queuedSteps,
+            gated: gatedModuleIds.contains(moduleIdOf(step.signalId)),
+          ),
         ),
     ]);
   }
@@ -886,6 +921,13 @@ class DiscoveryEngine {
         () => profileDidOrder(ecu.discoverRanges).length,
       );
 
+  static final List<String> _ecu11Ids = [
+    for (final id in ecu11RequestIds) hex3(id),
+  ];
+
+  static String _ecu11ResponseHeader(String requestHex, ProbeResult hit) =>
+      hit.responderHeader ?? requestHex;
+
   /// Sweeps the 11-bit manufacturer-ECU request range for any header not
   /// already known in [state], identifies each newly found ECU, and
   /// records the result. Safe to call repeatedly -- a header already
@@ -894,9 +936,9 @@ class DiscoveryEngine {
   Future<void> runEcu11Inventory() => _runInventory(
     stage: 'ecus11',
     protocol: 6,
-    ids: [for (final id in ecu11RequestIds) hex3(id)],
+    ids: _ecu11Ids,
     requestHeaderOf: (requestHex) => requestHex,
-    responseHeaderOf: (requestHex, hit) => hit.responderHeader ?? requestHex,
+    responseHeaderOf: _ecu11ResponseHeader,
     ecuIdOf: ecu11EcuId,
     sweepProbe: ecu11SweepProbe,
   );
@@ -919,9 +961,32 @@ class DiscoveryEngine {
     sweepProbe: scheme.sweepProbe,
   );
 
-  /// Sweeps [stage]'s target [ids] whose request header no known
-  /// [protocol] ECU has -- while [stage] is not done, also skipping the
-  /// ids already in [DiscoveryState.inventorySwept] -- then identifies and
+  /// [stage]'s target [ids] still to be probed: those whose request header
+  /// no known [protocol] ECU has and, while [stage] is not done, that are
+  /// not in [DiscoveryState.inventorySwept] yet.
+  List<String> _sweepCandidates({
+    required String stage,
+    required int protocol,
+    required List<String> ids,
+    required String Function(String id) requestHeaderOf,
+  }) {
+    final knownHeaders = {
+      for (final ecu in state.ecus.values)
+        if (ecu.protocol == protocol) ecu.requestHeader,
+    };
+    // A stage already done reruns as rediscovery: an id that answered
+    // NO DATA before may belong to an ECU that was asleep then.
+    final swept = state.inventoryStagesDone.contains(stage)
+        ? const <String>{}
+        : state.inventorySwept[stage] ?? const <String>{};
+    return [
+      for (final id in ids)
+        if (!knownHeaders.contains(requestHeaderOf(id)) && !swept.contains(id))
+          id,
+    ];
+  }
+
+  /// Sweeps [stage]'s [_sweepCandidates] among [ids], then identifies and
   /// records every ECU that answered ([_isSweepHit]). An id counts as swept
   /// once it got an answer ([_isAnswer]); one whose answer shows an ECU
   /// only once that ECU is recorded. [stage] is marked done when every id
@@ -935,21 +1000,13 @@ class DiscoveryEngine {
     required String Function(String id) ecuIdOf,
     required (ProbeModule, ProbeStep) Function(String id) sweepProbe,
   }) async {
-    final knownHeaders = {
-      for (final ecu in state.ecus.values)
-        if (ecu.protocol == protocol) ecu.requestHeader,
-    };
+    final candidates = _sweepCandidates(
+      stage: stage,
+      protocol: protocol,
+      ids: ids,
+      requestHeaderOf: requestHeaderOf,
+    );
     final swept = state.inventorySwept.putIfAbsent(stage, () => {});
-    // A stage already done reruns as rediscovery: an id that answered
-    // NO DATA before may belong to an ECU that was asleep then.
-    final resuming = !state.inventoryStagesDone.contains(stage);
-    final candidates = ids
-        .where(
-          (id) =>
-              !knownHeaders.contains(requestHeaderOf(id)) &&
-              !(resuming && swept.contains(id)),
-        )
-        .toList();
 
     final hits = <String, ProbeResult>{};
     var unanswered = 0;
@@ -981,27 +1038,15 @@ class DiscoveryEngine {
     }
 
     for (final MapEntry(key: id, value: hit) in hits.entries) {
-      final ecuId = ecuIdOf(id);
-      final requestHeader = requestHeaderOf(id);
-      final responseHeader = responseHeaderOf(id, hit);
-      final identification = await _identify(
-        moduleId: ecuId,
-        requestHeader: requestHeader,
-        responseHeader: responseHeader,
+      final recorded = await _identifyAndRecord(
+        ecuId: ecuIdOf(id),
+        requestHeader: requestHeaderOf(id),
+        responseHeader: responseHeaderOf(id, hit),
         protocol: protocol,
       );
-      if (_suspended) {
+      if (!recorded) {
         return;
       }
-      _applyTargetedRanges(
-        ecuId,
-        state.ecus[ecuId] = EcuInfo(
-          requestHeader: requestHeader,
-          responseHeader: responseHeader,
-          protocol: protocol,
-          identification: identification,
-        ),
-      );
       swept.add(id);
     }
     if (unanswered == 0) {
@@ -1015,11 +1060,109 @@ class DiscoveryEngine {
     );
   }
 
+  /// One step of the 11-bit sweep through the gated group [groupId], for
+  /// [pump]: unless the sweep has a read out already, probes the next
+  /// address still to be swept without waiting for the result
+  /// ([_sweepEcu11Gated]), or marks the stage done when none is left.
+  void _continueGatedEcu11Sweep(String groupId) {
+    if (_gatedSweepInFlight) {
+      return;
+    }
+    final next = _sweepCandidates(
+      stage: 'ecus11',
+      protocol: 6,
+      ids: _ecu11Ids,
+      requestHeaderOf: (requestHex) => requestHex,
+    ).firstOrNull;
+    if (next == null) {
+      // Loading un-marks a stage that is done without a swept entry.
+      state.inventorySwept.putIfAbsent('ecus11', () => {});
+      state.inventoryStagesDone.add('ecus11');
+      _logEvent(ScoutEventKind.inventoryStep, detail: 'ecus11: done');
+      return;
+    }
+    unawaited(_sweepEcu11Gated(next, groupId));
+  }
+
+  /// Probes 11-bit request header [id] as a read of the gated group
+  /// [groupId] and books the result as [_runInventory] does: an answer
+  /// that shows no ECU marks [id] swept; one that does ([_isSweepHit])
+  /// makes the header gated ([DiscoveryState.gatedRequestHeaders],
+  /// [onGatedEcuFound]), then the ECU is identified by reads of the same
+  /// group and recorded; without an answer [id] stays to be probed again.
+  /// Once [cancel] runs, nothing further is recorded.
+  Future<void> _sweepEcu11Gated(String id, String groupId) async {
+    _gatedSweepInFlight = true;
+    try {
+      final (module, step) = ecu11SweepProbe(id, gatedGroupId: groupId);
+      final result = (await _submitAndAwait([module], [step])).single;
+      if (_suspended || result == null || !_isAnswer(result.status)) {
+        return;
+      }
+      final swept = state.inventorySwept.putIfAbsent('ecus11', () => {});
+      if (!_isSweepHit(result.status)) {
+        swept.add(id);
+        return;
+      }
+      state.gatedRequestHeaders.add(id);
+      onGatedEcuFound?.call(id);
+      final ecuId = ecu11EcuId(id);
+      final recorded = await _identifyAndRecord(
+        ecuId: ecuId,
+        requestHeader: id,
+        responseHeader: _ecu11ResponseHeader(id, result),
+        protocol: 6,
+        gatedGroupId: groupId,
+      );
+      if (recorded) {
+        swept.add(id);
+        _logEvent(ScoutEventKind.inventoryStep, ecuId: ecuId, detail: 'found');
+      }
+    } finally {
+      _gatedSweepInFlight = false;
+    }
+  }
+
+  /// Reads the identification DIDs of the ECU a sweep found at
+  /// [requestHeader]/[responseHeader] and records it in [state] as
+  /// [ecuId]; with [gatedGroupId] those reads go out as part of that gated
+  /// group. Returns whether the ECU was recorded: once [cancel] runs,
+  /// nothing is.
+  Future<bool> _identifyAndRecord({
+    required String ecuId,
+    required String requestHeader,
+    required String responseHeader,
+    required int protocol,
+    String? gatedGroupId,
+  }) async {
+    final identification = await _identify(
+      moduleId: ecuId,
+      requestHeader: requestHeader,
+      responseHeader: responseHeader,
+      protocol: protocol,
+      gatedGroupId: gatedGroupId,
+    );
+    if (_suspended) {
+      return false;
+    }
+    _applyTargetedRanges(
+      ecuId,
+      state.ecus[ecuId] = EcuInfo(
+        requestHeader: requestHeader,
+        responseHeader: responseHeader,
+        protocol: protocol,
+        identification: identification,
+      ),
+    );
+    return true;
+  }
+
   Future<Map<String, String>> _identify({
     required String moduleId,
     required String requestHeader,
     required String responseHeader,
     required int protocol,
+    String? gatedGroupId,
   }) async {
     final values = <String, String>{};
     for (final did in identificationDids) {
@@ -1029,6 +1172,7 @@ class DiscoveryEngine {
         responseHeader: responseHeader,
         protocol: protocol,
         did: did,
+        gatedGroupId: gatedGroupId,
       );
       final results = await _submitAndAwait([probe.$1], [probe.$2]);
       values[did] = _identificationValue(did, results.single);
@@ -1647,13 +1791,15 @@ class DiscoveryEngine {
 
   /// One scheduler tick: while stationary, tops up any pending ECU
   /// (re)discovery and names unnamed ECUs ([nameUnnamedEcus]) -- both
-  /// fully awaited, as before; then groups one batch from every currently
-  /// eligible, not-already-in-flight ECU into a single submission -- so
-  /// the executor's queue is topped up by several ECUs at once, bounded by
+  /// fully awaited, as before, except for an 11-bit sweep through
+  /// [sweepGatedGroupId], which gets its next probe and is not waited
+  /// for; then groups one batch from every currently eligible,
+  /// not-already-in-flight ECU into a single submission -- so the
+  /// executor's queue is topped up by several ECUs at once, bounded by
   /// [maxQueueDepth] -- and returns without waiting for any of that
-  /// round's results: each ECU's own slice is finalized independently,
-  /// in the background, as soon as it is fully in or its own deadline
-  /// passes (see [_submitRound]). The caller invokes this repeatedly (e.g.
+  /// round's results: each ECU's own slice is finalized independently, in
+  /// the background, as soon as it is fully in or its own deadline passes
+  /// (see [_submitRound]). The caller invokes this repeatedly (e.g.
   /// once per scheduler iteration) rather than draining all discovery work
   /// in one call, keeping the queue in the [minQueueDepth]-[maxQueueDepth]
   /// band over time instead of flooding it. A no-op once [suspended];
@@ -1686,7 +1832,11 @@ class DiscoveryEngine {
     }
     if (stationary) {
       if (!state.inventoryStagesDone.contains('ecus11')) {
-        await runEcu11Inventory();
+        if (sweepGatedGroupId case final groupId?) {
+          _continueGatedEcu11Sweep(groupId);
+        } else {
+          await runEcu11Inventory();
+        }
       }
       if (!state.inventoryStagesDone.contains(ecu29Scheme.stage)) {
         await runEcu29Inventory();

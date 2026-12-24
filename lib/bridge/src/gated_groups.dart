@@ -26,6 +26,12 @@ const Set<String> chassisGatedRequestHeaders = {
   '756',
 };
 
+/// Request headers, in upper case, of further ECUs found to answer only as
+/// part of the chassis group. The recording that starts replaces them with
+/// the ones its discovery state knows, and its inventory adds what it
+/// finds.
+final Set<String> learnedChassisRequestHeaders = {};
+
 /// Request headers of the OBD ECUs whose requests make
 /// [chassisGatedRequestHeaders] deaf.
 const Set<String> chassisShuttingRequestHeaders = {
@@ -61,9 +67,9 @@ ObdGatedGroupMessage chassisGatedGroup() => ObdGatedGroupMessage(
 
 /// [module] with its role in the chassis group, told by the request header
 /// its setup addresses (`ATSH`): a member of the group for one of
-/// [chassisGatedRequestHeaders], shutting it for one of
-/// [chassisShuttingRequestHeaders]. A module with any other header, or
-/// with a setup without `ATSH`, is returned as it is.
+/// [chassisGatedRequestHeaders] or [learnedChassisRequestHeaders],
+/// shutting it for one of [chassisShuttingRequestHeaders]. A module with
+/// any other header, or with a setup without `ATSH`, is returned as it is.
 ObdModuleMessage withGatedGroups(ObdModuleMessage module) {
   final requestHeader = _requestHeaderOf(module.setup);
   if (requestHeader == null) return module;
@@ -83,10 +89,13 @@ ObdModuleMessage withGatedGroups(ObdModuleMessage module) {
   );
 }
 
-/// Whether [requestHeader] addresses one of [chassisGatedRequestHeaders],
-/// whatever its letter case.
-bool isChassisGatedRequestHeader(String requestHeader) =>
-    chassisGatedRequestHeaders.contains(requestHeader.toUpperCase());
+/// Whether [requestHeader] addresses one of [chassisGatedRequestHeaders]
+/// or [learnedChassisRequestHeaders], whatever its letter case.
+bool isChassisGatedRequestHeader(String requestHeader) {
+  final header = requestHeader.toUpperCase();
+  return chassisGatedRequestHeaders.contains(header) ||
+      learnedChassisRequestHeaders.contains(header);
+}
 
 String? _requestHeaderOf(List<String> setup) {
   for (final command in setup) {

@@ -44,8 +44,12 @@ const String ecu11ReceiveMask = '700';
 
 /// One [ProbeModule]/[ProbeStep] pair that sweeps 11-bit request header
 /// [requestHex] (3 hex digits) with a single `22F189` probe, accepting a
-/// reply from any 0x7xx header.
-(ProbeModule, ProbeStep) ecu11SweepProbe(String requestHex) {
+/// reply from any 0x7xx header. With [gatedGroupId] the probe is read as
+/// part of that gated group.
+(ProbeModule, ProbeStep) ecu11SweepProbe(
+  String requestHex, {
+  String? gatedGroupId,
+}) {
   final moduleId = ecu11ModuleId(requestHex);
   final module = ProbeModule(
     id: moduleId,
@@ -53,6 +57,7 @@ const String ecu11ReceiveMask = '700';
     protocol: 6,
     receiveFilter: ecu11ReceiveFilter,
     receiveMask: ecu11ReceiveMask,
+    gatedGroupId: gatedGroupId,
   );
   final step = ProbeStep(
     signalId: signalIdFor(moduleId, '22F189'),
@@ -139,19 +144,22 @@ final Ecu29Scheme vag29Scheme = Ecu29Scheme(
 
 /// Builds the [ProbeModule]/[ProbeStep] pair that reads identification DID
 /// [did] for an ECU already known to answer at [requestHeader]/
-/// [responseHeader].
+/// [responseHeader]. With [gatedGroupId] the read goes out as part of that
+/// gated group.
 (ProbeModule, ProbeStep) identificationProbe({
   required String moduleId,
   required String requestHeader,
   required String responseHeader,
   required int protocol,
   required String did,
+  String? gatedGroupId,
 }) {
   final module = ProbeModule(
     id: moduleId,
     requestHeader: requestHeader,
     responseHeader: responseHeader,
     protocol: protocol,
+    gatedGroupId: gatedGroupId,
   );
   final command = '22$did';
   final step = ProbeStep(

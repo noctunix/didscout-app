@@ -35,7 +35,7 @@ enum ScoutEventKind {
   /// active recording).
   enqueueRejected,
 
-  /// One ECU (re)discovery inventory sweep finished.
+  /// One ECU (re)discovery inventory sweep finished, or found an ECU.
   inventoryStep,
 
   /// An ECU's multi-DID read support was settled; the detail names the

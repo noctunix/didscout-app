@@ -335,20 +335,23 @@ Map<String, EcuInfo> _mergeByRequestHeader(Map<String, EcuInfo> ecus) {
 
 /// Persisted discovery state for one vehicle: known ECUs and their scan
 /// progress, inventory stages already completed and their sweep progress,
-/// the last rediscovery time, and how often each guided experiment was
-/// completed. JSON-serialisable; the caller owns where the file lives (one
-/// per vehicle label).
+/// the ECUs found to answer only as part of a gated group, the last
+/// rediscovery time, and how often each guided experiment was completed.
+/// JSON-serialisable; the caller owns where the file lives (one per
+/// vehicle label).
 class DiscoveryState {
   DiscoveryState({
     Map<String, EcuInfo>? ecus,
     Set<String>? inventoryStagesDone,
     Map<String, Set<String>>? inventorySwept,
+    Set<String>? gatedRequestHeaders,
     this.lastRediscoveryTime,
     Set<String>? learnedRecordings,
     Map<String, int>? experimentCompletions,
   }) : ecus = ecus ?? {},
        inventoryStagesDone = inventoryStagesDone ?? {},
        inventorySwept = inventorySwept ?? {},
+       gatedRequestHeaders = gatedRequestHeaders ?? {},
        learnedRecordings = learnedRecordings ?? {},
        experimentCompletions = experimentCompletions ?? {};
 
@@ -364,6 +367,10 @@ class DiscoveryState {
   /// not yet done skips them, and the stage is done once every id it
   /// probed is in here.
   Map<String, Set<String>> inventorySwept;
+
+  /// Request headers of the ECUs the inventory found by probing through a
+  /// gated group: they answer only as part of that group.
+  Set<String> gatedRequestHeaders;
 
   /// Wall-clock time of the last ECU rediscovery sweep.
   DateTime? lastRediscoveryTime;
@@ -381,6 +388,7 @@ class DiscoveryState {
     'inventorySwept': inventorySwept.map(
       (stage, ids) => MapEntry(stage, ids.toList()),
     ),
+    'gatedRequestHeaders': gatedRequestHeaders.toList(),
     'lastRediscoveryTime': lastRediscoveryTime?.toUtc().toIso8601String(),
     'learnedRecordings': learnedRecordings.toList(),
     'experimentCompletions': experimentCompletions,
@@ -427,6 +435,9 @@ class DiscoveryState {
           if (inventorySwept.containsKey(stage)) stage as String,
       },
       inventorySwept: inventorySwept,
+      gatedRequestHeaders: Set<String>.from(
+        json['gatedRequestHeaders'] as List<dynamic>? ?? [],
+      ),
       lastRediscoveryTime: json['lastRediscoveryTime'] != null
           ? DateTime.parse(json['lastRediscoveryTime'] as String)
           : null,

@@ -63,6 +63,7 @@ class ProbeModule {
     required this.protocol,
     this.receiveFilter,
     this.receiveMask,
+    this.gatedGroupId,
   });
 
   /// Stable identifier for this module. Never contains an underscore --
@@ -89,6 +90,10 @@ class ProbeModule {
   /// Optional CAN receive mask (the value an `ATCMxxx` command would
   /// carry), paired with [receiveFilter].
   final String? receiveMask;
+
+  /// The gated group this module's reads belong to regardless of its
+  /// request header; null leaves that to the request header.
+  final String? gatedGroupId;
 }
 
 /// One queued read against an already set-up module.

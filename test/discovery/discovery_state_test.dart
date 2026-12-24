@@ -43,6 +43,7 @@ void main() {
           'ecus29': {},
           'vag29': {'00'},
         },
+        gatedRequestHeaders: {'7A1', '7B2'},
         lastRediscoveryTime: DateTime.utc(2026, 10, 28, 9, 30),
         learnedRecordings: {'session-a'},
         experimentCompletions: {'door-driver': 2, 'lights': 1},
@@ -89,6 +90,7 @@ void main() {
         'ecus29': <String>{},
         'vag29': {'00'},
       });
+      expect(loaded.gatedRequestHeaders, {'7A1', '7B2'});
       expect(loaded.lastRediscoveryTime, original.lastRediscoveryTime);
       expect(loaded.ecus.keys.toSet(), original.ecus.keys.toSet());
 
@@ -316,6 +318,26 @@ void main() {
         'vag29': <String>{},
       });
       expect(current.ecus.keys, ['ecus11-7A1']);
+    });
+
+    test('the ECUs found to be gated survive older inventory rules, and a '
+        'state saved before they were kept loads with none', () {
+      final older = DiscoveryState.fromJson({
+        'gatedRequestHeaders': ['7A1'],
+        'inventoryStagesDone': ['ecus11'],
+        'inventorySwept': {
+          'ecus11': ['7A2'],
+        },
+      });
+
+      expect(older.gatedRequestHeaders, {'7A1'});
+      expect(older.inventoryStagesDone, isEmpty);
+      expect(
+        DiscoveryState.fromJson({
+          'ecus': <String, dynamic>{},
+        }).gatedRequestHeaders,
+        isEmpty,
+      );
     });
 
     test('a saved state names the inventory rules it was swept by', () {

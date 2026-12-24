@@ -1,5 +1,6 @@
 import 'package:didscout_app/bridge/bridge_read_executor.dart';
 import 'package:didscout_app/bridge/didscout_policy.dart';
+import 'package:didscout_app/bridge/src/gated_groups.dart';
 import 'package:didscout_app/discovery/discovery_engine.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
 import 'package:didscout_app/discovery/probe.dart';
@@ -44,13 +45,17 @@ void main() {
   late BridgeReadExecutor executor;
 
   setUp(() {
+    learnedChassisRequestHeaders.clear();
     fakeNative = _FakeNativeObdApi();
     executor = BridgeReadExecutor(
       ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
     );
   });
 
-  tearDown(() => executor.dispose());
+  tearDown(() {
+    executor.dispose();
+    learnedChassisRequestHeaders.clear();
+  });
 
   group('submit', () {
     test('compiles a known-responder module with flow control', () async {
@@ -149,6 +154,84 @@ void main() {
       expect(modules['ecu3']!.gatedGroupId, isNull);
       expect(modules['ecu3']!.shutsGatedGroupIds, isNull);
       expect(modules['ecu11-713']!.gatedGroupId, 'chassis');
+    });
+
+    test('a module that names its gated group reaches the bridge in that '
+        'group, whatever its request header', () async {
+      await executor.submit(
+        [
+          ProbeModule(
+            id: 'ecu11-7A1',
+            requestHeader: '7A1',
+            protocol: 6,
+            receiveFilter: '700',
+            receiveMask: '700',
+            gatedGroupId: 'chassis',
+          ),
+          ProbeModule(
+            id: 'ecus11-7A1',
+            requestHeader: '7A1',
+            responseHeader: '7A9',
+            protocol: 6,
+            gatedGroupId: 'chassis',
+          ),
+          ProbeModule(
+            id: 'ecu11-7A2',
+            requestHeader: '7A2',
+            protocol: 6,
+            receiveFilter: '700',
+            receiveMask: '700',
+          ),
+        ],
+        [
+          ProbeStep(signalId: 'ecu11-7A1_22f189', command: '22F189'),
+          ProbeStep(signalId: 'ecus11-7A1_22f187', command: '22F187'),
+          ProbeStep(signalId: 'ecu11-7A2_22f189', command: '22F189'),
+        ],
+      );
+
+      final modules = {for (final m in fakeNative.lastModules!) m.moduleId: m};
+      for (final id in ['ecu11-7A1', 'ecus11-7A1']) {
+        expect(modules[id]!.gatedGroupId, 'chassis', reason: id);
+        expect(modules[id]!.shutsGatedGroupIds, isNull, reason: id);
+      }
+      expect(modules['ecu11-7A1']!.setup, [
+        'ATSP6',
+        'ATSH7A1',
+        'ATCF700',
+        'ATCM700',
+      ]);
+      expect(modules['ecu11-7A2']!.gatedGroupId, isNull);
+    });
+
+    test('a module addressing an ECU learned to be a chassis ECU reaches the '
+        'bridge in the group', () async {
+      learnedChassisRequestHeaders.add('7A1');
+
+      await executor.submit(
+        [
+          ProbeModule(
+            id: 'ecus11-7A1',
+            requestHeader: '7A1',
+            responseHeader: '7A9',
+            protocol: 6,
+          ),
+          ProbeModule(
+            id: 'ecus11-7A2',
+            requestHeader: '7A2',
+            responseHeader: '7AA',
+            protocol: 6,
+          ),
+        ],
+        [
+          ProbeStep(signalId: 'ecus11-7A1_22f189', command: '22F189'),
+          ProbeStep(signalId: 'ecus11-7A2_22f189', command: '22F189'),
+        ],
+      );
+
+      final modules = {for (final m in fakeNative.lastModules!) m.moduleId: m};
+      expect(modules['ecus11-7A1']!.gatedGroupId, 'chassis');
+      expect(modules['ecus11-7A2']!.gatedGroupId, isNull);
     });
 
     test('a batch rejected by native throws, queueDepth stays 0', () async {

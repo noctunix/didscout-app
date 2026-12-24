@@ -1283,6 +1283,7 @@ class RecordingController extends ChangeNotifier {
       // recording.
       discoveryState = DiscoveryState();
     }
+    _restoreLearnedChassisEcus(discoveryState);
     _sessionId = sessionId;
     _bufferFilePath = bufferFilePath;
     final unflushed = List.of(_unflushedMarkers);
@@ -1413,6 +1414,7 @@ class RecordingController extends ChangeNotifier {
         // discovered DIDs this time.
         discoveryState = DiscoveryState();
       }
+      _restoreLearnedChassisEcus(discoveryState);
       try {
         if (await learnFromRecordings(discoveryState, directory)) {
           await _saveDiscoveryState(discoveryState);
@@ -1883,6 +1885,15 @@ class RecordingController extends ChangeNotifier {
     _battery12vHeld = (reading: reading, at: at);
   }
 
+  /// Makes the ECUs [discoveryState] knows to answer only in the chassis
+  /// group's bursts members of that group, for every module built from
+  /// here on: the plan's and those of the one-shot batches.
+  void _restoreLearnedChassisEcus(DiscoveryState discoveryState) {
+    learnedChassisRequestHeaders
+      ..clear()
+      ..addAll(discoveryState.gatedRequestHeaders);
+  }
+
   /// Starts the discovery engine, focus sampling ([_sampleFocus]) and
   /// experiment supervision ([_superviseExperiment]) for the recording
   /// that just started or was adopted, whose sidecar already lists the
@@ -1922,7 +1933,12 @@ class RecordingController extends ChangeNotifier {
             batchSize: _settings.discoveryBatchSize,
           )
           ..focusRequestHeaders = _focusRequestHeaders
-          ..gatedRequestHeaders = chassisGatedRequestHeaders;
+          ..sweepGatedGroupId = chassisGatedGroupId
+          ..gatedRequestHeaders = {
+            ...chassisGatedRequestHeaders,
+            ...discoveryState.gatedRequestHeaders,
+          }
+          ..onGatedEcuFound = learnedChassisRequestHeaders.add;
     _discoveryEngine = engine;
     _testplanCheck = TestplanCheck(
       executor: executor,
