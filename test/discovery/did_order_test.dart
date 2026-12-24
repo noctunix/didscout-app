@@ -124,6 +124,13 @@ void main() {
       },
     );
 
+    test('the gear selector and the long range radar are blocked by the '
+        'names they report', () {
+      for (final name in ['GSM', 'WBA Bosch PPE', 'Front Radar']) {
+        expect(movingDiscoveryBlocked(name), isTrue, reason: name);
+      }
+    });
+
     test('an unrelated system name is not blocked', () {
       expect(movingDiscoveryBlocked('Gateway'), isFalse);
       expect(movingDiscoveryBlocked('Tyre Pressure Monitor'), isFalse);

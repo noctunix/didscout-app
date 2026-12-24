@@ -149,6 +149,11 @@ const List<String> movingDiscoveryBlockedNameParts = [
   'brems',
   'brake',
   'parksp',
+  // The gear selector identifies as `GSM`, the long range radar as
+  // `WBA Bosch PPE`.
+  'gsm',
+  'wba',
+  'radar',
 ];
 
 /// True if [f197Name] (an ECU's identified system name, or null if
