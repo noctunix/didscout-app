@@ -45,10 +45,11 @@ const List<String> _adapterInitCommands = [
 
 /// The response timeout the plan sets when
 /// [AppSettings.adapterResponseTimeoutMs] is unset: 0x19 x 4 ms = 100 ms,
-/// what a NO DATA took with the OBDLink CX's own default. obdbridge restores
-/// the init's timing after `_tyresTiming`, and without an `ATST` in init it
-/// restores the ELM327 default `ATST32`, which made every NO DATA and every
-/// reply of unknown length wait about 100 ms longer.
+/// what a NO DATA takes with the OBDLink CX's own default. obdbridge
+/// restores the init's timing after a gated group's first-read timing, and
+/// without an `ATST` in init it restores the ELM327 default `ATST32`, with
+/// which every NO DATA and every reply of unknown length waits about
+/// 100 ms longer.
 const String _defaultAdapterResponseTimeout = 'ATST19';
 
 /// [_adapterInitCommands] plus the `ATST` command for
@@ -221,8 +222,7 @@ class _RecurringRead {
 
 /// How long the native poller holds back a module whose planned reads keep
 /// answering NO DATA before probing it again (see
-/// `ObdLimitsMessage.quietModuleBackoffMs`; the tyre module is exempt, as it
-/// answers NO DATA between short data windows) -- shorter than the survey
+/// `ObdLimitsMessage.quietModuleBackoffMs`) -- shorter than the survey
 /// interval, so a module that wakes up loses at most one survey round.
 const int quietModuleBackoffMs = 120000;
 
@@ -501,6 +501,16 @@ ObdPlanMessage buildRecordingPlan(
         priority: true,
       ),
     ],
+    for (final MapEntry(key: signalId, value: command)
+        in tyresFollowUpCommands.entries)
+      ObdStepMessage(
+        signalId: signalId,
+        moduleId: tyresModuleId,
+        command: command,
+        responseHeader: tyresResponseHeader,
+        intervalMs: 0,
+        followUpOf: tyresProbeSignalId,
+      ),
   ];
   // A grouped DID is still a fixed one: a profile or discovered read of
   // it must not be planned singly on top of the group.

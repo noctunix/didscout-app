@@ -96,15 +96,6 @@ class _ExperimentCapture {
 /// session reset discards the queue) must not block the next tap forever.
 const Duration _battery12vRequestTimeout = Duration(seconds: 15);
 
-/// A probe answer older than this no longer says the ECU is awake, and a
-/// tyre hold read without a result after this long was dropped.
-const Duration _tyresProbeAwakeWindow = Duration(seconds: 10);
-
-/// Unanswered hold reads in a row that end a tyre window. More than one:
-/// the hold module's adapter timing is not the probe's, and a reply it cut
-/// short must not end a window the ECU still holds open.
-const int _tyresHoldMaxMisses = 2;
-
 /// [RecordingController]'s state machine. UI code decides what to show and
 /// which buttons to enable purely from [RecordingController.phase] (plus
 /// [RecordingController.canStart]/[canStop]/[canShare]), never by re-deriving
@@ -202,14 +193,9 @@ class RecordingController extends ChangeNotifier {
   int? _tyreProbeSeenAtEpochMs;
 
   /// Tyre values by quantity with the time they were read: the probe and
-  /// the one-shot hold reads land in different places, and a NO DATA probe
-  /// must not erase what an earlier window measured.
+  /// its follow-up reads land in different places, and a NO DATA probe must
+  /// not erase what an earlier one measured.
   final Map<ReadingQuantity, ({num value, DateTime at})> _tyreHeld = {};
-
-  /// The tyre window being held open: the [tyresHoldCommands] index of the
-  /// read in flight, the unanswered reads in a row before it, and when it
-  /// was queued. Null while no window is held.
-  ({int index, int misses, DateTime queuedAt})? _tyreHold;
 
   /// The latest 12 V battery state, kept when a later read fails.
   ({Battery12vReading reading, DateTime at})? _battery12vHeld;
@@ -1596,8 +1582,12 @@ class RecordingController extends ChangeNotifier {
     if (result.signalId == finSignalId) {
       return;
     }
-    if (tyresHoldCommands.containsKey(result.signalId)) {
-      _handleTyreHoldResult(result);
+    if (tyresFollowUpCommands.containsKey(result.signalId)) {
+      // A result arriving after the recording stopped must not refill
+      // what ending it cleared.
+      if (_vehicleDataReadsAllowed && _holdTyreExchange(result)) {
+        unawaited(_pollLiveState());
+      }
     } else if (result.signalId == battery12vSignalId &&
         _battery12vRequestedAt != null) {
       _battery12vRequestedAt = null;
@@ -1691,52 +1681,6 @@ class RecordingController extends ChangeNotifier {
     return true;
   }
 
-  /// Takes the result of the tyre hold read in flight: queues the next
-  /// slot's read at once, or ends the window after [_tyresHoldMaxMisses]
-  /// unanswered reads in a row. A result arriving after the recording
-  /// stopped or for a window already ended is dropped.
-  void _handleTyreHoldResult(ObdSignalExchangeMessage result) {
-    final hold = _tyreHold;
-    if (hold == null || !_vehicleDataReadsAllowed) return;
-    final misses = _holdTyreExchange(result) ? 0 : hold.misses + 1;
-    if (misses >= _tyresHoldMaxMisses) {
-      _tyreHold = null;
-      return;
-    }
-    unawaited(
-      _queueTyreHoldRead((hold.index + 1) % tyresHoldCommands.length, misses),
-    );
-  }
-
-  /// Queues the tyre hold read [index] of [tyresHoldCommands] as a
-  /// priority one-shot, [misses] unanswered ones in a row after the last
-  /// answer. Ends the window when the bridge refuses the read; throws
-  /// nothing.
-  Future<void> _queueTyreHoldRead(int index, int misses) async {
-    _tyreHold = (index: index, misses: misses, queuedAt: _now());
-    final MapEntry(key: signalId, value: command) = tyresHoldCommands.entries
-        .elementAt(index);
-    try {
-      final result = await _bridge.enqueueOneShot(
-        [tyresHoldModule()],
-        [
-          ObdStepMessage(
-            signalId: signalId,
-            moduleId: tyresHoldModuleId,
-            command: command,
-            responseHeader: tyresResponseHeader,
-            intervalMs: 0,
-            priority: true,
-          ),
-        ],
-      );
-      if (result == ObdOneShotEnqueueResultMessage.accepted) return;
-    } catch (_) {
-      // No link or no recording: the next answered probe starts over.
-    }
-    _tyreHold = null;
-  }
-
   /// Keeps the 12 V battery state [exchange] (a one-shot reply) carries,
   /// see [_holdBattery12v]; anything but a valid reply changes nothing.
   void _holdBattery12vExchange(ObdSignalExchangeMessage exchange) {
@@ -1769,12 +1713,9 @@ class RecordingController extends ChangeNotifier {
     _battery12vHeld = (reading: reading, at: at);
   }
 
-  /// Looks for a new answer to the recurring tyre probe and, when the ECU
-  /// replied (a valid payload, even one without values: it is awake either
-  /// way), starts holding its window open with [tyresHoldCommands], unless
-  /// a hold is already under way. Polled faster than [_tick]: an unheld
-  /// window closes within about 1.5 s. A NO DATA probe queues nothing; the
-  /// next probe is the only read the ECU gets.
+  /// Looks for a new answer to the recurring tyre probe and holds the
+  /// values it carries. The poller reads the probe's follow-ups by itself;
+  /// their results arrive through [_handleOneShotResult].
   Future<void> _watchTyreProbe() async {
     if (_tyreWatchInFlight) return;
     _tyreWatchInFlight = true;
@@ -1785,35 +1726,15 @@ class RecordingController extends ChangeNotifier {
           .firstOrNull;
       final receivedAtEpochMs = exchange?.receivedAtEpochMs;
       if (exchange == null ||
-          exchange.transport != ObdTransportStatusMessage.ok ||
-          exchange.rawResponseText == null ||
           receivedAtEpochMs == null ||
           receivedAtEpochMs == _tyreProbeSeenAtEpochMs) {
         return;
       }
       _tyreProbeSeenAtEpochMs = receivedAtEpochMs;
-      final receivedAt = DateTime.fromMillisecondsSinceEpoch(receivedAtEpochMs);
-      if (_now().difference(receivedAt) > _tyresProbeAwakeWindow ||
-          !_holdTyreExchange(exchange)) {
-        return;
-      }
-      final hold = _tyreHold;
-      if (hold != null &&
-          _now().difference(hold.queuedAt) <= _tyresProbeAwakeWindow) {
-        return;
-      }
-      _recordOnDemandModules([
-        ProbeModule(
-          id: tyresHoldModuleId,
-          requestHeader: tyresRequestHeader,
-          responseHeader: tyresResponseHeader,
-          protocol: ObdProtocol.elevenBitCan.wireValue,
-        ),
-      ]);
-      await _queueTyreHoldRead(0, 0);
+      _holdTyreExchange(exchange);
     } catch (_) {
-      // Best effort: without a link or a recording there is nothing to
-      // follow up, and the next probe starts over.
+      // Best effort: without a link or a recording there is no probe to
+      // watch.
     } finally {
       _tyreWatchInFlight = false;
     }
@@ -2089,7 +2010,6 @@ class RecordingController extends ChangeNotifier {
     _vehicleData.clear();
     _battery12vRequestedAt = null;
     _tyreProbeSeenAtEpochMs = null;
-    _tyreHold = null;
     if (discoveryState != null) {
       try {
         await _saveDiscoveryState(discoveryState);

@@ -41,48 +41,28 @@ const String battery12vCommand = '222AF7';
 const String finCommand = '22$finDid';
 final String finSignalId = signalIdFor('module6', finCommand);
 
-/// The tyre pressure monitor. It answers diagnostics only in windows: one
-/// opens for about one probe in five, at any speed, and closes once the
-/// ECU has not been addressed for about 1.5 s. A request it leaves
-/// unanswered keeps it silent for at least 40 s more. So nothing but
-/// [tyresProbeSignalId] (every [_tyresProbeIntervalMs]) addresses it until
-/// the probe is answered; then [tyresHoldCommands] keep the window open,
-/// each queued the moment the previous one answered, as priority
-/// one-shots: queued behind the discovery backlog they arrived 9-44 s late
-/// and found the ECU silent again.
+/// The tyre pressure monitor. It belongs to the chassis gated group, so the
+/// poller reads it in that group's bursts: [tyresProbeSignalId], the first
+/// sensor slot, every [_tyresProbeIntervalMs], and the other three slots
+/// ([tyresFollowUpCommands]) as follow-ups of every probe it answered.
 const String tyresModuleId = 'tyres';
 const String tyresRequestHeader = '70B';
 const String tyresResponseHeader = '775';
 const int _tyresProbeIntervalMs = 120000;
-
-/// Adapter timing for the tyre module: adaptive timing off and a reply
-/// timeout of 0x7D x 4 ms = 500 ms. Adaptive timing trims the wait to what
-/// the fast ECUs need, about 140 ms per NO DATA on every module, while the
-/// tyre module takes longer for the first request of a visit than for the
-/// ones right after it. obdbridge restores the init timing for the next
-/// module.
-const List<String> _tyresTiming = ['ATAT0', 'ATST7D'];
 const String tyresProbeSignalId = VehicleSignalIds.tyreProbe;
 const String tyresProbeCommand = '2218A0';
 
-/// Module id of the reads that hold a tyre window open: the tyre ECU's
-/// headers without [_tyresTiming]. Inside a window it answers within about
-/// 40 ms, and the probe's timing would add 500 ms to every read.
-const String tyresHoldModuleId = 'tyresHold';
-
-/// The four sensor slots' reads that hold a tyre window open, by signal id,
-/// in the order they take turns.
-const Map<String, String> tyresHoldCommands = {
-  'tyresHold_2218a1': '2218A1',
-  'tyresHold_2218a2': '2218A2',
-  'tyresHold_2218a3': '2218A3',
-  'tyresHold_2218a0': '2218A0',
+/// The reads of the sensor slots the probe does not cover, by signal id.
+const Map<String, String> tyresFollowUpCommands = {
+  'tyres_2218a1': '2218A1',
+  'tyres_2218a2': '2218A2',
+  'tyres_2218a3': '2218A3',
 };
 
 /// Every tyre read's command by signal id.
 const Map<String, String> tyresCommands = {
   tyresProbeSignalId: tyresProbeCommand,
-  ...tyresHoldCommands,
+  ...tyresFollowUpCommands,
 };
 
 /// Added to [AppSettings.readTimeoutMs] for [bmsModuleId]'s own read
@@ -401,24 +381,9 @@ ObdModuleMessage bmsModule(AppSettings settings) => ObdModuleMessage(
 ObdModuleMessage tyresModule() => ObdModuleMessage(
   moduleId: tyresModuleId,
   protocol: ObdProtocol.elevenBitCan.wireValue,
-  setup: [
-    ...buildModuleSetupCommands(
-      protocol: ObdProtocol.elevenBitCan,
-      requestHeader: tyresRequestHeader,
-      responseHeader: tyresResponseHeader,
-    ),
-    ..._tyresTiming,
-  ],
-  exemptFromQuietBackoff: true,
-);
-
-ObdModuleMessage tyresHoldModule() => ObdModuleMessage(
-  moduleId: tyresHoldModuleId,
-  protocol: ObdProtocol.elevenBitCan.wireValue,
   setup: buildModuleSetupCommands(
     protocol: ObdProtocol.elevenBitCan,
     requestHeader: tyresRequestHeader,
     responseHeader: tyresResponseHeader,
   ),
-  exemptFromQuietBackoff: true,
 );

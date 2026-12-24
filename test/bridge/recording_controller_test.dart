@@ -2599,178 +2599,104 @@ void main() {
       await pollRounds();
     }
 
-    /// A hold read's result for slot [index] carrying [raw].
-    ObdSignalExchangeMessage hold(String? raw, int index) =>
+    /// A follow-up read's result for slot [index] carrying [raw].
+    ObdSignalExchangeMessage followUp(String? raw, int index) =>
         ObdSignalExchangeMessage(
-          signalId: 'tyresHold_2218a$index',
+          signalId: 'tyres_2218a$index',
           transport: ObdTransportStatusMessage.ok,
           rawResponseText: raw,
           receivedAtEpochMs: clockNow.millisecondsSinceEpoch,
         );
 
-    List<String> enqueuedCommands() => [
-      for (final (_, steps) in fakeNative.enqueued)
-        for (final step in steps) step.command,
-    ];
-
-    test('an answered probe queues one hold read, a priority one-shot on '
-        'the tyre headers without the probe timing, names that module in '
-        'the sidecar, and shows its own wheel', () async {
+    test('an answered probe shows its own wheel and queues nothing: the '
+        'poller reads the other slots as its follow-ups', () async {
       await startWithProbe(probe(tyreReply(0)));
 
-      expect(fakeNative.enqueued, hasLength(1));
-      final (modules, steps) = fakeNative.enqueued.single;
-      expect([for (final m in modules) m.moduleId], ['tyresHold']);
-      expect(modules.single.setup, containsAll(['ATSH70B', 'ATCRA775']));
-      expect(modules.single.setup, isNot(contains('ATST7D')));
-      expect(modules.single.setup, isNot(contains('ATAT0')));
-      expect([for (final s in steps) s.signalId], ['tyresHold_2218a1']);
-      expect([for (final s in steps) s.command], ['2218A1']);
-      expect(steps.single.priority, isTrue);
-      expect(tyreValues()[ReadingQuantity.tyrePressureFl], 2.45);
-      expect(tyreValues()[ReadingQuantity.tyreTempFl], 23);
+      expect(fakeNative.enqueued, isEmpty);
+      expect(tyreValues(), {
+        ReadingQuantity.tyrePressureFl: 2.45,
+        ReadingQuantity.tyreTempFl: 23,
+      });
 
-      Future<List<Object?>> sidecarModules() async => [
-        for (final line in await File(
-          controller.markersFilePath!,
-        ).readAsLines())
-          if (jsonDecode(line) case {
-            'type': 'modules',
-            'modules': final List<dynamic> list,
-          })
-            ...list,
-      ];
-      await waitFor(
-        () => File(
-          controller.markersFilePath!,
-        ).readAsStringSync().contains('tyresHold'),
+      await controller.stop();
+    });
+
+    test('the results of the follow-ups show their wheels and queue '
+        'nothing', () async {
+      await startWithProbe(probe(tyreReply(0)));
+      controller
+        ..deliverOneShotResultForTesting(followUp(tyreReply(1), 1))
+        ..deliverOneShotResultForTesting(followUp(tyreReply(2, temp: 54), 2))
+        ..deliverOneShotResultForTesting(
+          followUp(tyreReply(3, pressure: 100), 3),
+        );
+      await pollRounds();
+
+      expect(tyreValues(), {
+        ReadingQuantity.tyrePressureFl: 2.45,
+        ReadingQuantity.tyreTempFl: 23,
+        ReadingQuantity.tyrePressureFr: 2.45,
+        ReadingQuantity.tyreTempFr: 23,
+        ReadingQuantity.tyrePressureRl: 2.45,
+        ReadingQuantity.tyreTempRl: 14,
+        ReadingQuantity.tyrePressureRr: 2.5,
+        ReadingQuantity.tyreTempRr: 23,
+      });
+      expect(fakeNative.enqueued, isEmpty);
+
+      await controller.stop();
+    });
+
+    test('a follow-up result is shown at once, not only with the next '
+        'tick', () async {
+      fakeNative.liveStateResult = ObdLiveStateMessage(
+        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
+        timebaseId: 't1',
+        exchanges: [probe('NO DATA')],
       );
-      expect(
-        await sidecarModules(),
-        contains(
-          equals({
-            'id': 'tyresHold',
-            'request': '70B',
-            'response': '775',
-            'protocol': '6',
-          }),
+      controller = RecordingController(
+        requestRuntimePermissions: (_) async {},
+        bridge: ObdBridge(DidscoutPolicy(), nativeApi: fakeNative),
+        recordingsDirectory: () async => tempDir,
+        sessionIdFactory: () => 'fixed-session-id',
+        clock: () => clockNow,
+        tickInterval: const Duration(hours: 1),
+        tyreWatchInterval: const Duration(hours: 1),
+        loadSettings: () async => const AppSettings.defaultValues().copyWith(
+          scoutWhileRecording: false,
         ),
       );
+      await controller.start();
+      expect(controller.liveInfo.tyreValues, isEmpty);
+
+      controller.deliverOneShotResultForTesting(followUp(tyreReply(1), 1));
+      await waitFor(() => controller.liveInfo.tyreValues.isNotEmpty);
+
+      expect(tyreValues(), {
+        ReadingQuantity.tyrePressureFr: 2.45,
+        ReadingQuantity.tyreTempFr: 23,
+      });
 
       await controller.stop();
     });
 
-    test('every answered hold read queues the next slot at once, round '
-        'the four slots, and shows its wheel', () async {
-      await startWithProbe(probe(tyreReply(0)));
-      controller
-        ..deliverOneShotResultForTesting(hold(tyreReply(1), 1))
-        ..deliverOneShotResultForTesting(hold(tyreReply(2), 2))
-        ..deliverOneShotResultForTesting(hold(tyreReply(3), 3))
-        ..deliverOneShotResultForTesting(hold(tyreReply(0), 0));
-      await waitFor(() => fakeNative.enqueued.length == 5);
+    test('a follow-up result arriving after stop is not shown in the next '
+        'recording', () async {
+      await startWithProbe(probe('NO DATA'));
+      await controller.stop();
+      controller.deliverOneShotResultForTesting(followUp(tyreReply(1), 1));
+
+      await controller.start();
       await pollRounds();
 
-      expect(enqueuedCommands(), [
-        '2218A1',
-        '2218A2',
-        '2218A3',
-        '2218A0',
-        '2218A1',
-      ]);
-      expect(tyreValues()[ReadingQuantity.tyrePressureRr], 2.45);
-      expect(tyreValues()[ReadingQuantity.tyreTempRl], 23);
+      expect(controller.liveInfo.tyreValues, isEmpty);
 
       await controller.stop();
     });
 
-    test('one unanswered hold read is retried with the next slot, two in a '
-        'row end the window', () async {
-      await startWithProbe(probe(tyreReply(0)));
-      controller.deliverOneShotResultForTesting(hold('NO DATA', 1));
-      await waitFor(() => fakeNative.enqueued.length == 2);
-      controller.deliverOneShotResultForTesting(hold(tyreReply(2), 2));
-      await waitFor(() => fakeNative.enqueued.length == 3);
-      controller.deliverOneShotResultForTesting(hold('NO DATA', 3));
-      await waitFor(() => fakeNative.enqueued.length == 4);
-      controller.deliverOneShotResultForTesting(hold('NO DATA', 0));
-      await pollRounds();
-
-      expect(enqueuedCommands(), ['2218A1', '2218A2', '2218A3', '2218A0']);
-
-      await controller.stop();
-    });
-
-    test('an answered probe starts no second hold while one runs, and '
-        'starts a new one once the window ended', () async {
-      await startWithProbe(probe(tyreReply(0)));
-      fakeNative.liveStateResult = ObdLiveStateMessage(
-        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
-        timebaseId: 't1',
-        exchanges: [probe(tyreReply(0), age: Duration.zero)],
-      );
-      await pollRounds();
-      expect(fakeNative.enqueued, hasLength(1));
-
-      controller
-        ..deliverOneShotResultForTesting(hold('NO DATA', 1))
-        ..deliverOneShotResultForTesting(hold('NO DATA', 2));
-      fakeNative.liveStateResult = ObdLiveStateMessage(
-        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
-        timebaseId: 't1',
-        exchanges: [
-          probe(tyreReply(0), age: const Duration(milliseconds: 500)),
-        ],
-      );
-      await waitFor(() => fakeNative.enqueued.length == 3);
-
-      expect(enqueuedCommands(), ['2218A1', '2218A2', '2218A1']);
-
-      await controller.stop();
-    });
-
-    test('a hold read without a result for 10 s no longer blocks the next '
-        'answered probe', () async {
-      await startWithProbe(probe(tyreReply(0)));
-      clockNow = now.add(const Duration(seconds: 11));
-      fakeNative.liveStateResult = ObdLiveStateMessage(
-        link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
-        timebaseId: 't1',
-        exchanges: [probe(tyreReply(0), age: const Duration(seconds: -10))],
-      );
-      await waitFor(() => fakeNative.enqueued.length == 2);
-
-      expect(enqueuedCommands(), ['2218A1', '2218A1']);
-
-      await controller.stop();
-    });
-
-    test('a refused hold read ends the window', () async {
-      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.queueFull;
-      await startWithProbe(probe(tyreReply(0)));
-      fakeNative.enqueueResult = ObdOneShotEnqueueResultMessage.accepted;
-      controller.deliverOneShotResultForTesting(hold(tyreReply(1), 1));
-      await pollRounds();
-
-      expect(enqueuedCommands(), ['2218A1']);
-
-      await controller.stop();
-    });
-
-    test('a hold result arriving after stop queues nothing', () async {
-      await startWithProbe(probe(tyreReply(0)));
-      await controller.stop();
-      controller.deliverOneShotResultForTesting(hold(tyreReply(1), 1));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
-      expect(fakeNative.enqueued, hasLength(1));
-    });
-
-    test('a probe that carries the no-value marker still starts a hold but '
-        'shows nothing', () async {
+    test('a probe that carries the no-value marker shows nothing', () async {
       await startWithProbe(probe(tyreReply(0, pressure: 0xFF, temp: 0xA7)));
 
-      expect(fakeNative.enqueued, hasLength(1));
       expect(controller.liveInfo.tyreValues, isEmpty);
 
       await controller.stop();
@@ -2790,35 +2716,41 @@ void main() {
       },
     );
 
-    test('a NO DATA probe queues nothing', () async {
+    test('a NO DATA probe shows nothing and queues nothing', () async {
       await startWithProbe(probe('NO DATA'));
 
+      expect(controller.liveInfo.tyreValues, isEmpty);
       expect(fakeNative.enqueued, isEmpty);
 
       await controller.stop();
     });
 
-    test(
-      'a probe answered long ago no longer proves the ECU is awake',
-      () async {
-        await startWithProbe(
-          probe(tyreReply(0), age: const Duration(seconds: 11)),
-        );
+    test('a probe answered before the watch saw it is shown with the time '
+        'it was read', () async {
+      await startWithProbe(
+        probe(tyreReply(0), age: const Duration(seconds: 90)),
+      );
 
-        expect(fakeNative.enqueued, isEmpty);
+      final held =
+          controller.liveInfo.tyreValues[ReadingQuantity.tyrePressureFl]!;
+      expect(held.value, 2.45);
+      expect(
+        held.at.isAtSameMomentAs(now.subtract(const Duration(seconds: 90))),
+        isTrue,
+      );
 
-        await controller.stop();
-      },
-    );
+      await controller.stop();
+    });
 
-    test('hold results show their wheels, one without values shows none, '
-        'and a later NO DATA probe keeps the values', () async {
+    test('a follow-up without values shows none, an unanswered one changes '
+        'nothing, and a later NO DATA probe keeps the values', () async {
       await startWithProbe(probe(tyreReply(0)));
       controller
-        ..deliverOneShotResultForTesting(hold(tyreReply(1), 1))
+        ..deliverOneShotResultForTesting(followUp(tyreReply(1), 1))
         ..deliverOneShotResultForTesting(
-          hold(tyreReply(2, pressure: 0xFF, temp: 0xA7), 2),
-        );
+          followUp(tyreReply(2, pressure: 0xFF, temp: 0xA7), 2),
+        )
+        ..deliverOneShotResultForTesting(followUp('NO DATA', 3));
       fakeNative.liveStateResult = ObdLiveStateMessage(
         link: ObdLinkStateMessage(state: ObdLinkStateValueMessage.connected),
         timebaseId: 't1',
@@ -2826,12 +2758,12 @@ void main() {
       );
       await pollRounds();
 
-      final values = tyreValues();
-      expect(values[ReadingQuantity.tyrePressureFl], 2.45);
-      expect(values[ReadingQuantity.tyrePressureFr], 2.45);
-      expect(values[ReadingQuantity.tyreTempFr], 23);
-      expect(values.containsKey(ReadingQuantity.tyrePressureRl), isFalse);
-      expect(enqueuedCommands(), ['2218A1', '2218A2', '2218A3']);
+      expect(tyreValues(), {
+        ReadingQuantity.tyrePressureFl: 2.45,
+        ReadingQuantity.tyreTempFl: 23,
+        ReadingQuantity.tyrePressureFr: 2.45,
+        ReadingQuantity.tyreTempFr: 23,
+      });
 
       await controller.stop();
     });

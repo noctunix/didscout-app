@@ -20,17 +20,14 @@ void main() {
   test('every known profile DID is read, plus the base signals', () {
     final known = _readableProfileDids();
     // Speed, energy, range, odometer, outside temp., charging power,
-    // battery temp., the tyre probe, the BMS's 06C7/06C8/0319/0340/0588/
-    // 271D, plus 22F449/22F442; none of them is also a profile DID.
-    expect(plan.steps.length, known + 16);
+    // battery temp., the tyre probe and its three follow-ups, the BMS's
+    // 06C7/06C8/0319/0340/0588/271D, plus 22F449/22F442; none of them is
+    // also a profile DID.
+    expect(plan.steps.length, known + 19);
   });
 
-  test('only the tyres module is exempt from the quiet-module backoff', () {
-    final exempt = {
-      for (final m in plan.modules)
-        if (m.exemptFromQuietBackoff) m.moduleId,
-    };
-    expect(exempt, {'tyres'});
+  test('no module is exempt from the quiet-module backoff', () {
+    expect(plan.modules.where((m) => m.exemptFromQuietBackoff), isEmpty);
   });
 
   test('only the fixed core steps are priority steps', () {
@@ -61,9 +58,41 @@ void main() {
   });
 
   test('the tyre module has exactly one recurring step, every 120 s', () {
-    final steps = plan.steps.where((s) => s.moduleId == 'tyres').toList();
+    final steps = plan.steps
+        .where((s) => s.moduleId == 'tyres' && s.followUpOf == null)
+        .toList();
     expect([for (final s in steps) s.command], ['2218A0']);
     expect(steps.single.intervalMs, 120000);
+  });
+
+  test('the other three tyre slots are follow-ups of the probe', () {
+    final followUps = plan.steps.where((s) => s.followUpOf != null).toList();
+    expect(
+      {for (final s in followUps) s.signalId: s.command},
+      {
+        'tyres_2218a1': '2218A1',
+        'tyres_2218a2': '2218A2',
+        'tyres_2218a3': '2218A3',
+      },
+    );
+    for (final step in followUps) {
+      expect(step.followUpOf, 'tyres_2218a0', reason: step.signalId);
+      expect(step.moduleId, 'tyres', reason: step.signalId);
+      expect(step.responseHeader, '775', reason: step.signalId);
+      expect(step.runOnce, isFalse, reason: step.signalId);
+    }
+  });
+
+  test('the tyre module sets no adapter timing of its own', () {
+    final tyres = plan.modules.singleWhere((m) => m.moduleId == 'tyres');
+    expect(tyres.setup, [
+      'ATSP6',
+      'ATSH70B',
+      'ATCRA775',
+      'ATFCSH70B',
+      'ATFCSD300000',
+      'ATFCSM1',
+    ]);
   });
 
   test('signal ids are unique and name a planned module', () {
@@ -233,10 +262,10 @@ void main() {
   });
 
   test('the planned read rate stays well below the adapter limit', () {
-    final readsPerSecond = plan.steps.fold<double>(
-      0,
-      (sum, s) => sum + 1000 / s.intervalMs,
-    );
+    // A follow-up has no interval of its own.
+    final readsPerSecond = plan.steps
+        .where((s) => s.followUpOf == null)
+        .fold<double>(0, (sum, s) => sum + 1000 / s.intervalMs);
     expect(readsPerSecond, lessThan(plan.limits.maxReadsPerSecond * 0.7));
   });
 
@@ -259,6 +288,9 @@ void main() {
       'vag29-7B_220588',
       'vag29-7B_22271d',
       'vag29-7B_2206c8',
+      'tyres_2218a1',
+      'tyres_2218a2',
+      'tyres_2218a3',
     ];
 
     test('reads only speed, energy, range, odometer, outside temp., '
@@ -754,7 +786,7 @@ void main() {
       );
 
       final known = _readableProfileDids();
-      expect(withoutDiscovery.steps, hasLength(known + 16));
+      expect(withoutDiscovery.steps, hasLength(known + 19));
       expect(
         withoutDiscovery.steps.map((s) => s.signalId),
         isNot(contains('ecus11-7B0_222a00')),
