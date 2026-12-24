@@ -85,6 +85,12 @@ enum MultiDidSupport {
 /// rules.
 const int multiDidRulesVersion = 2;
 
+/// Version of the rules by which an inventory sweep probes its target ids
+/// and takes an answer for an ECU. State saved under an older version
+/// loads with nothing swept and no stage done, so every stage runs once
+/// more by the current rules; the ECUs it knows stay.
+const int inventoryRulesVersion = 2;
+
 /// Everything the discovery engine knows about one ECU: how to address
 /// it, what it identified as, and how far its DID scan has gotten.
 class EcuInfo {
@@ -379,20 +385,26 @@ class DiscoveryState {
     'learnedRecordings': learnedRecordings.toList(),
     'experimentCompletions': experimentCompletions,
     'multiDidRulesVersion': multiDidRulesVersion,
+    'inventoryRulesVersion': inventoryRulesVersion,
   };
 
   /// Drops a [phantomEcu11EcuId] entry an earlier sweep persisted, so it is
   /// neither scanned again nor added to a recording's plan, merges entries
   /// that address the same ECU ([_mergeByRequestHeader]), and un-marks an
   /// inventory stage done without an [inventorySwept] entry, which an
-  /// aborted sweep may have marked done, so it runs again. An ECU given up
+  /// aborted sweep may have marked done, so it runs again. State saved
+  /// under older inventory rules ([inventoryRulesVersion]) loads with
+  /// nothing swept, and so with no stage done. An ECU given up
   /// as [MultiDidSupport.unsupported] under older rules
   /// ([multiDidRulesVersion]) becomes [MultiDidSupport.unknown] again.
   factory DiscoveryState.fromJson(Map<String, dynamic> json) {
+    final sweptByCurrentRules =
+        (json['inventoryRulesVersion'] as int? ?? 1) >= inventoryRulesVersion;
     final inventorySwept = {
-      for (final MapEntry(:key, :value)
-          in (json['inventorySwept'] as Map<dynamic, dynamic>? ?? {}).entries)
-        key as String: Set<String>.from(value as List<dynamic>),
+      if (sweptByCurrentRules)
+        for (final MapEntry(:key, :value)
+            in (json['inventorySwept'] as Map<dynamic, dynamic>? ?? {}).entries)
+          key as String: Set<String>.from(value as List<dynamic>),
     };
     final ecus = _mergeByRequestHeader({
       for (final MapEntry(:key, :value)

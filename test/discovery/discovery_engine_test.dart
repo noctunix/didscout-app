@@ -195,6 +195,101 @@ void main() {
       engine.dispose();
     });
 
+    test('an 11-bit ECU answering the sweep probe with NRC 31 is recorded '
+        'under the header it answered from, NRC 11 and NRC 7F record '
+        'none', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState();
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+      );
+      executor.respond = (step) => ProbeResult(
+        signalId: step.signalId,
+        status: switch (moduleIdOf(step.signalId)) {
+          'ecu11-7A1' => const ProbeNrc(0x31),
+          'ecu11-7A2' => const ProbeNrc(0x11),
+          'ecu11-7A3' => const ProbeNrc(0x7F),
+          'ecus11-7A1' when step.command == '22F197' => const ProbeOk(),
+          'ecus11-7A1' => const ProbeNrc(0x31),
+          _ => const ProbeNoData(),
+        },
+        payload: step.signalId == 'ecus11-7A1_22f197'
+            ? 'Aux 1'.codeUnits
+            : null,
+        responderHeader: '7A9',
+        at: now,
+      );
+
+      await engine.runEcu11Inventory();
+
+      expect(state.ecus.keys.where((id) => id.startsWith('ecus11-')), [
+        'ecus11-7A1',
+      ]);
+      final found = state.ecus['ecus11-7A1']!;
+      expect(found.requestHeader, '7A1');
+      expect(found.responseHeader, '7A9');
+      expect(found.identification, {
+        'F187': 'NRC 31',
+        'F189': 'NRC 31',
+        'F191': 'NRC 31',
+        'F197': 'Aux 1',
+      });
+      expect(
+        state.inventorySwept['ecus11'],
+        containsAll(['7A1', '7A2', '7A3']),
+      );
+      expect(state.inventoryStagesDone, contains('ecus11'));
+
+      engine.dispose();
+    });
+
+    test('a 29-bit ECU answering the sweep probe with NRC 31 is recorded and, '
+        'without a name, scanned only at standstill; NRC 11 and NRC 7F '
+        'record none', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState();
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+      );
+      executor.respond = (step) => ProbeResult(
+        signalId: step.signalId,
+        status: switch (moduleIdOf(step.signalId)) {
+          'ecus29-55' => const ProbeNrc(0x31),
+          'ecus29-56' => const ProbeNrc(0x11),
+          'ecus29-57' => const ProbeNrc(0x7F),
+          _ => const ProbeNoData(),
+        },
+        at: now,
+      );
+
+      await engine.runEcu29Inventory();
+
+      expect(state.ecus.keys.where((id) => id.startsWith('ecus29-')), [
+        'ecus29-55',
+      ]);
+      final found = state.ecus['ecus29-55']!;
+      expect(found.requestHeader, '18DA55F1');
+      expect(found.responseHeader, '18DAF155');
+      expect(found.identification, {
+        for (final did in ['F187', 'F189', 'F191', 'F197']) did: 'NRC 31',
+      });
+      expect(state.inventorySwept['ecus29'], containsAll(['55', '56', '57']));
+      expect(state.inventoryStagesDone, contains('ecus29'));
+
+      state.ecus.removeWhere((id, _) => id != 'ecus29-55');
+      expect(engine.selectNextEcuForScan(stationary: false, now: now), isNull);
+      expect(
+        engine.selectNextEcuForScan(stationary: true, now: now),
+        'ecus29-55',
+      );
+
+      engine.dispose();
+    });
+
     /// Answers only a module set up for request `17FC007B` with the
     /// explicit response header `17FE007B`; [f197] is that ECU's name reply.
     ProbeResult Function(ProbeStep) vagBmsResponder(

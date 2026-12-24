@@ -135,6 +135,17 @@ bool _isAnswer(ProbeStatus status) => switch (status) {
   ProbeTransportError() || ProbeCancelled() => false,
 };
 
+/// Whether [status], the answer to an inventory sweep probe, comes from an
+/// ECU that speaks ReadDataByIdentifier: a positive reply, or a negative
+/// one other than serviceNotSupported (NRC 11) and
+/// serviceNotSupportedInActiveSession (NRC 7F) -- it refuses the probe's
+/// DID, not the service.
+bool _isSweepHit(ProbeStatus status) => switch (status) {
+  ProbeOk() => true,
+  ProbeNrc(:final code) => code != 0x11 && code != 0x7F,
+  _ => false,
+};
+
 /// Whether [status] is one of the replies [batchIsAsleep] and
 /// [batchLooksNoDataAsleep] read as a sleeping ECU.
 bool _isSleepSignature(ProbeStatus status) =>
@@ -908,10 +919,10 @@ class DiscoveryEngine {
   /// Sweeps [stage]'s target [ids] whose request header no known
   /// [protocol] ECU has -- while [stage] is not done, also skipping the
   /// ids already in [DiscoveryState.inventorySwept] -- then identifies and
-  /// records every ECU that answered. An id counts as swept once it got an
-  /// answer ([_isAnswer]); one that answered OK only once its ECU is
-  /// recorded. [stage] is marked done when every id probed got an answer;
-  /// once [cancel] runs, nothing further is recorded.
+  /// records every ECU that answered ([_isSweepHit]). An id counts as swept
+  /// once it got an answer ([_isAnswer]); one whose answer shows an ECU
+  /// only once that ECU is recorded. [stage] is marked done when every id
+  /// probed got an answer; once [cancel] runs, nothing further is recorded.
   Future<void> _runInventory({
     required String stage,
     required int protocol,
@@ -958,7 +969,7 @@ class DiscoveryEngine {
         final result = results[j];
         if (result == null || !_isAnswer(result.status)) {
           unanswered += 1;
-        } else if (result.status is ProbeOk) {
+        } else if (_isSweepHit(result.status)) {
           hits[chunk[j]] = result;
         } else {
           swept.add(chunk[j]);

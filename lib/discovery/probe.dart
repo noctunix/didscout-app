@@ -141,10 +141,10 @@ class ProbeResult {
   /// The positive response payload, when [status] is [ProbeOk].
   final List<int>? payload;
 
-  /// The header that actually answered, when [status] is [ProbeOk] and the
-  /// step's module accepted replies from more than one header (see
-  /// [ProbeModule.receiveFilter]) -- null when the module only ever
-  /// expects its own fixed [ProbeModule.responseHeader].
+  /// The header that actually answered, when [status] is [ProbeOk] or
+  /// [ProbeNrc] and the step's module accepted replies from more than one
+  /// header (see [ProbeModule.receiveFilter]) -- null when the module only
+  /// ever expects its own fixed [ProbeModule.responseHeader].
   final String? responderHeader;
 
   final DateTime at;

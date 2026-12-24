@@ -248,6 +248,7 @@ void main() {
     test('a stage marked done without a swept entry is un-marked on load, '
         'one with an entry stays done', () {
       final state = DiscoveryState.fromJson({
+        'inventoryRulesVersion': inventoryRulesVersion,
         'inventoryStagesDone': ['ecus11', 'ecus29', 'vag29'],
         'inventorySwept': {
           'ecus29': ['04', '05'],
@@ -258,6 +259,60 @@ void main() {
       expect(state.inventorySwept, {
         'ecus29': {'04', '05'},
       });
+    });
+
+    test('a state saved under older inventory rules loads with no stage done '
+        'and nothing swept but its ECUs intact, a current one keeps all '
+        'three', () {
+      final saved = {
+        'ecus': {
+          'ecus11-7A1': {
+            'requestHeader': '7A1',
+            'responseHeader': '7A9',
+            'protocol': 6,
+            'scanPosition': 48,
+            'discovered': ['2A04'],
+          },
+        },
+        'inventoryStagesDone': ['ecus11', 'ecus29', 'vag29'],
+        'inventorySwept': {
+          'ecus11': ['7A2', '7A3'],
+          'ecus29': ['04'],
+          'vag29': <String>[],
+        },
+      };
+
+      final older = DiscoveryState.fromJson(saved);
+      final outdated = DiscoveryState.fromJson({
+        ...saved,
+        'inventoryRulesVersion': inventoryRulesVersion - 1,
+      });
+      final current = DiscoveryState.fromJson({
+        ...saved,
+        'inventoryRulesVersion': inventoryRulesVersion,
+      });
+
+      for (final state in [older, outdated]) {
+        expect(state.inventoryStagesDone, isEmpty);
+        expect(state.inventorySwept, isEmpty);
+        expect(state.ecus.keys, ['ecus11-7A1']);
+        expect(state.ecus['ecus11-7A1']!.scanPosition, 48);
+        expect(state.ecus['ecus11-7A1']!.discovered, {'2A04'});
+      }
+      expect(current.inventoryStagesDone, {'ecus11', 'ecus29', 'vag29'});
+      expect(current.inventorySwept, {
+        'ecus11': {'7A2', '7A3'},
+        'ecus29': {'04'},
+        'vag29': <String>{},
+      });
+      expect(current.ecus.keys, ['ecus11-7A1']);
+    });
+
+    test('a saved state names the inventory rules it was swept by', () {
+      expect(
+        DiscoveryState().toJson()['inventoryRulesVersion'],
+        inventoryRulesVersion,
+      );
     });
   });
 
