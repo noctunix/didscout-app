@@ -112,13 +112,13 @@ void main() {
   });
 
   test('the chassis group settles for 6 s, recovers for 47 s, stays open '
-      'for 4 s and gives every first read 500 ms', () {
+      'for 8 s and gives every first read 500 ms', () {
     final group = chassisGatedGroup();
 
     expect(group.groupId, 'chassis');
     expect(group.settleMs, 6000);
     expect(group.recoverMs, 47000);
-    expect(group.maxOpenMs, 4000);
+    expect(group.maxOpenMs, 8000);
     expect(group.firstReadSetup, ['ATAT0', 'ATST7D']);
   });
 

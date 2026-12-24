@@ -72,9 +72,9 @@ const Duration defaultBatchDeadlineBase = Duration(seconds: 30);
 const Duration gatedBatchDeadlineExtra = Duration(minutes: 3);
 
 /// Most slices on ECUs in [DiscoveryEngine.gatedRequestHeaders] that are
-/// in flight at once: two slices of [discoveryBatchSize] steps are about
+/// in flight at once: three slices of [discoveryBatchSize] steps are about
 /// what one burst reads.
-const int maxGatedSlicesInFlight = 2;
+const int maxGatedSlicesInFlight = 3;
 
 /// Default pause before retrying a batch [ReadExecutor.submit] rejected.
 const Duration defaultSubmitBackoff = Duration(seconds: 10);

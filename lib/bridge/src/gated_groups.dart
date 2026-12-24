@@ -40,7 +40,9 @@ const int _chassisSettleMs = 6000;
 /// The measured 46 s the group stays deaf once shut, with a margin.
 const int _chassisRecoverMs = 47000;
 
-const int _chassisMaxOpenMs = 4000;
+/// How long a burst may last: enough for three discovery slices with their
+/// first reads.
+const int _chassisMaxOpenMs = 8000;
 
 /// Adapter timing for the first read on each ECU of a burst, which takes
 /// 160-440 ms where the ones after it take about 100 ms: adaptive timing

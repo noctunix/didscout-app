@@ -3350,8 +3350,8 @@ void main() {
       expect(await secondRound(const {}), isEmpty);
     });
 
-    test('a third gated ECU gets no slice while two are in flight, and gets '
-        'one once one of them is through', () async {
+    test('a fourth gated ECU gets no slice while three are in flight, and '
+        'gets one once one of them is through', () async {
       final executor = FakeExecutor();
       final state = DiscoveryState(
         inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
@@ -3361,26 +3361,28 @@ void main() {
         state: state,
         onHit: (_, _, _) {},
         delay: (_) => Completer<void>().future,
-      )..gatedRequestHeaders = {'712', '713', '715'};
+      )..gatedRequestHeaders = {'712', '713', '715', '70C'};
       state.ecus
         ..clear()
         ..['steering'] = ecu('712')
         ..['brakes'] = ecu('713')
-        ..['airbag'] = ecu('715');
+        ..['airbag'] = ecu('715')
+        ..['column'] = ecu('70C');
       executor.droppedSignalIds
         ..addAll(firstBatchSignalIds('steering'))
-        ..addAll(firstBatchSignalIds('brakes'));
+        ..addAll(firstBatchSignalIds('brakes'))
+        ..addAll(firstBatchSignalIds('airbag'));
       executor.respond = (step) => ok(step.signalId);
 
       await engine.pump(stationary: true, now: now);
       await settleDiscovery();
-      expect(submittedModules(executor), {'steering', 'brakes'});
+      expect(submittedModules(executor), {'steering', 'brakes', 'airbag'});
 
       executor.submittedSteps.clear();
       await engine.pump(stationary: true, now: now);
       await settleDiscovery();
       expect(executor.submittedSteps, isEmpty);
-      expect(state.ecus['airbag']!.scanPosition, 0);
+      expect(state.ecus['column']!.scanPosition, 0);
 
       firstBatchSignalIds('steering').map(ok).forEach(executor.deliver);
       await settleDiscovery();
@@ -3388,8 +3390,8 @@ void main() {
       await engine.pump(stationary: true, now: now);
       await settleDiscovery();
 
-      expect(submittedModules(executor), {'airbag'});
-      expect(state.ecus['airbag']!.scanPosition, 16);
+      expect(submittedModules(executor), {'column'});
+      expect(state.ecus['column']!.scanPosition, 16);
 
       engine.dispose();
     });
