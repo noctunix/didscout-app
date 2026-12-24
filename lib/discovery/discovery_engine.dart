@@ -830,9 +830,10 @@ class DiscoveryEngine {
     ]);
   }
 
-  /// Seeds [state] with the ECUs the vag-ppe profile already names --
-  /// known headers that can be DID-scanned right away without needing
-  /// generic discovery to find them first.
+  /// Seeds [state] with the ECUs the vag-ppe profile already names and
+  /// the tyre pressure monitor ([vagPpeSeedEcus]) -- known headers that
+  /// can be DID-scanned right away without needing generic discovery to
+  /// find them first.
   void _seedVagPpeEcus() {
     for (final ecu in vagPpeSeedEcus()) {
       state.ecus.putIfAbsent(

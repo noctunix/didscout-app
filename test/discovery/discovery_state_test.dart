@@ -226,23 +226,33 @@ void main() {
       expect(loaded.inventoryStagesDone, {'ecus11'});
     });
 
-    test('a persisted tyre ECU is dropped on load', () {
-      final state = DiscoveryState.fromJson({
-        'ecus': {
-          'tyres': {
-            'requestHeader': '70B',
-            'responseHeader': '775',
-            'protocol': 6,
-          },
-          'gateway': {
-            'requestHeader': '710',
-            'responseHeader': '77A',
-            'protocol': 6,
-          },
-        },
+    test('a persisted tyre ECU is kept on load, one stored by a sweep under '
+        'the seed id', () {
+      Map<String, dynamic> tyreEcu() => {
+        'requestHeader': '70B',
+        'responseHeader': '775',
+        'protocol': 6,
+        'scanPosition': 32,
+        'discovered': ['F187'],
+      };
+      const gateway = {
+        'requestHeader': '710',
+        'responseHeader': '77A',
+        'protocol': 6,
+      };
+
+      final seeded = DiscoveryState.fromJson({
+        'ecus': {'tyres': tyreEcu(), 'gateway': gateway},
+      });
+      final swept = DiscoveryState.fromJson({
+        'ecus': {'ecus11-70B': tyreEcu(), 'gateway': gateway},
       });
 
-      expect(state.ecus.keys, ['gateway']);
+      for (final state in [seeded, swept]) {
+        expect(state.ecus.keys, ['tyres', 'gateway']);
+        expect(state.ecus['tyres']!.scanPosition, 32);
+        expect(state.ecus['tyres']!.discovered, {'F187'});
+      }
     });
 
     test('a stage marked done without a swept entry is un-marked on load, '

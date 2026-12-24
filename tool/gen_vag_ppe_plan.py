@@ -11,9 +11,10 @@ SURVEY_MS = 180_000
 ONCE_MS = 600_000
 # Already read by the app's base plan under these exact commands.
 BASE_PLAN = {("710", "2AB8"), ("710", "2AB6")}
-# Request headers the app never addresses outside its own fixed plan: the tyre
-# ECU answers only after a long pause, and every other access restarts it.
-SILENT_REQUESTS = {"70B"}
+# Request headers the generated modules leave out: the app plans the
+# tyre ECU's module itself and reads its sensor slots only while the
+# vehicle rolls.
+APP_PLANNED_REQUESTS = {"70B"}
 
 
 def main(profile_path: str) -> None:
@@ -42,7 +43,7 @@ def main(profile_path: str) -> None:
     ]
     for module in profile["modules"]:
         request, response = module["request"], module.get("response")
-        if response is None or request in SILENT_REQUESTS:
+        if response is None or request in APP_PLANNED_REQUESTS:
             continue
         dids = []
         for did in module["dids"]:

@@ -688,6 +688,42 @@ void main() {
     await controller.stop();
   });
 
+  test('the answer to a tyre slot read belongs to the tyre batch waiting '
+      'for it, any further one to discovery, which scans the tyre pressure '
+      'monitor under the same signal ids', () async {
+    fakeNative.liveStateResult = _liveStateWithSpeed(30);
+    final controller = makeController(settings: _focusOnlySettings);
+    await controller.start();
+    await waitFor(
+      () => fakeNative.enqueuedSteps.any((s) => s.signalId == 'tyres_2218a0'),
+    );
+    final forwarded = <String>[];
+    final subscription = controller.discoveryExecutorForTesting!.results.listen(
+      (result) => forwarded.add(result.signalId),
+    );
+    // Slot 0 names the front left wheel (0x20) at 0x50 / 40 = 2.0 bar.
+    final answer = ObdSignalExchangeMessage(
+      signalId: 'tyres_2218a0',
+      transport: ObdTransportStatusMessage.ok,
+      rawResponseText: [
+        '775 10 0A 62 18 A0 0A 0B 0C',
+        '775 21 0D 20 50 40',
+      ].join('\n'),
+      receivedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    controller.deliverOneShotResultForTesting(answer);
+    await waitFor(() => controller.liveInfo.tyreValues.isNotEmpty);
+    expect(forwarded, isEmpty);
+
+    controller.deliverOneShotResultForTesting(answer);
+    await waitFor(() => forwarded.isNotEmpty);
+    expect(forwarded, ['tyres_2218a0']);
+
+    await subscription.cancel();
+    await controller.stop();
+  });
+
   group('phase focus sampling', () {
     test("reads the current phase's focus ECUs only, under the plan's "
         'signal ids, leaving out stable DIDs', () async {

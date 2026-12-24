@@ -430,8 +430,8 @@ ObdPlanMessage buildRecordingPlan(
 
   final bms = bmsModule(settings);
 
-  // No step addresses the tyre module: the plan carries it so that the
-  // sidecar's plan line maps its one-shot reads to their headers.
+  // No fixed step addresses the tyre module: the plan carries it so that
+  // the sidecar's plan line maps its one-shot reads to their headers.
   final tyres = tyresModule();
   final recordKnown =
       settings.recordingMode == RecordingMode.scoutAndRecordKnown;

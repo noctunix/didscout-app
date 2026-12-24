@@ -36,7 +36,8 @@ class DiscoveredEcuPlan {
 
 /// Discovered DIDs, by request header, whose meaning is settled and that
 /// therefore never join the survey or focus sampling: read by a fixed plan
-/// step already, a copy of one, or a candidate that was ruled out.
+/// step or by the recording's own one-shots already, a copy of one, or a
+/// candidate that was ruled out.
 const Map<String, Set<String>> settledDids = {
   // Fixed steps: speed, outside temperature.
   '18DA04F1': {'F40D', 'F446'},
@@ -78,6 +79,8 @@ const Map<String, Set<String>> settledDids = {
   '714': {'2203'},
   // Ruled out as the battery temperature.
   '18DA0FF1': {'2A26', '2A2D'},
+  // The tyre sensor slots, read as one-shots while the vehicle rolls.
+  '70B': {'18A0', '18A1', '18A2', '18A3'},
 };
 
 /// Every ECU in [state] with at least one discovered DID not already

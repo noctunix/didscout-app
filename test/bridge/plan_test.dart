@@ -1,10 +1,14 @@
 import 'package:didscout_app/bridge/didscout_policy.dart';
 import 'package:didscout_app/bridge/recording_controller.dart';
+import 'package:didscout_app/bridge/src/recording_signals.dart'
+    show tyresCommands, tyresModuleId, tyresRequestHeader, tyresResponseHeader;
 import 'package:didscout_app/bridge/vag_ppe_plan_data.dart';
 import 'package:didscout_app/capture/vehicle_data.dart';
 import 'package:didscout_app/discovery/did_order.dart';
 import 'package:didscout_app/discovery/did_stability.dart';
+import 'package:didscout_app/discovery/discovery_plan.dart';
 import 'package:didscout_app/discovery/discovery_state.dart';
+import 'package:didscout_app/discovery/inventory.dart';
 import 'package:didscout_app/settings/app_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:obdbridge/obdbridge.dart';
@@ -79,6 +83,56 @@ void main() {
       'ATFCSD300000',
       'ATFCSM1',
     ]);
+  });
+
+  test('the tyre ECU as discovery seeds it adds no second tyre module, and '
+      'its sensor slots never become recurring steps', () {
+    final seed = vagPpeSeedEcus().singleWhere(
+      (ecu) => ecu.request == tyresRequestHeader,
+    );
+    expect(seed.id, tyresModuleId);
+    expect(seed.response, tyresResponseHeader);
+    final state = DiscoveryState();
+    state.ecus[seed.id] = EcuInfo(
+      requestHeader: seed.request,
+      responseHeader: seed.response,
+      protocol: seed.protocol,
+    )..discovered.addAll({'18A0', '18A1', '18A2', '18A3', '2A00'});
+
+    for (final mode in RecordingMode.values) {
+      final planned = RecordingController.buildPlanForTesting(
+        settings: const AppSettings.defaultValues().copyWith(
+          recordingMode: mode,
+        ),
+        discoveryState: state,
+      );
+
+      final tyreModules = planned.modules.where(
+        (m) => m.setup.contains('ATSH$tyresRequestHeader'),
+      );
+      expect(tyreModules.map((m) => m.moduleId), [tyresModuleId]);
+      expect(tyreModules.single.gatedGroupId, 'chassis');
+      expect(
+        planned.steps
+            .where((s) => s.moduleId == tyresModuleId)
+            .map((s) => s.signalId),
+        ['tyres_222a00'],
+        reason: mode.name,
+      );
+      expect(
+        planned.steps.map((s) => s.signalId).toSet().intersection({
+          ...tyresCommands.keys,
+        }),
+        isEmpty,
+        reason: mode.name,
+      );
+    }
+  });
+
+  test('every tyre sensor slot is a settled DID of the tyre ECU', () {
+    expect(settledDids[tyresRequestHeader], {
+      for (final command in tyresCommands.values) command.substring(2),
+    });
   });
 
   test('signal ids are unique and name a planned module', () {

@@ -81,7 +81,8 @@ void main() {
       },
     );
 
-    test('11-bit sweep never probes the tyre ECU header', () async {
+    test('the tyre pressure monitor is seeded as tyres, so the 11-bit sweep '
+        'skips its header as known', () async {
       final executor = FakeExecutor();
       final state = DiscoveryState();
       final engine = DiscoveryEngine(
@@ -95,16 +96,21 @@ void main() {
         at: now,
       );
 
+      final tyres = state.ecus['tyres']!;
+      expect(tyres.requestHeader, '70B');
+      expect(tyres.responseHeader, '775');
+      expect(tyres.protocol, 6);
+      expect(engine.hasDiscoveryWork('tyres', now), isTrue);
+
       await engine.runEcu11Inventory();
 
       expect(
         executor.submittedSteps.map((s) => moduleIdOf(s.signalId)),
         isNot(contains('ecu11-70B')),
       );
-      expect(
-        state.ecus.values.map((ecu) => ecu.requestHeader),
-        isNot(contains('70B')),
-      );
+      expect(state.ecus.values.where((ecu) => ecu.requestHeader == '70B'), [
+        tyres,
+      ]);
 
       engine.dispose();
     });

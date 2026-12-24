@@ -50,6 +50,17 @@ void main() {
     expect(readsOf(state, {'74A'}), ['a/2A00', 'a/2A01']);
   });
 
+  test('leaves out the sensor slots of the tyre pressure monitor, which the '
+      'recording reads itself', () {
+    final state = DiscoveryState(
+      ecus: {
+        'tyres': ecu('70B', {'18A0', '18A1', '18A2', '18A3', '2A00'}),
+      },
+    );
+
+    expect(readsOf(state, {'70B'}), ['tyres/2A00']);
+  });
+
   test('leaves out an ECU paused asleep, and one the moving blocklist keeps '
       'out unless stationary', () {
     const pause = Duration(minutes: 1);

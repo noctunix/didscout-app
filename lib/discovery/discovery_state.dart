@@ -309,10 +309,10 @@ class EcuInfo {
 }
 
 /// Folds every ECU in [ecus] that shares a protocol and request header
-/// with an earlier one into a single entry, keyed by the vag-ppe seed id
-/// for that header when there is one. An inventory sweep that ran before
-/// the seeds existed stored such ECUs under its own `ecus11-`/`ecus29-`
-/// id, so each was scanned and sampled twice.
+/// with an earlier one into a single entry, keyed by the seed id for that
+/// header when there is one ([vagPpeSeedEcus]). An inventory sweep that
+/// ran before the seeds existed stored such ECUs under its own
+/// `ecus11-`/`ecus29-` id, so each was scanned and sampled twice.
 Map<String, EcuInfo> _mergeByRequestHeader(Map<String, EcuInfo> ecus) {
   final seedIdByHeader = {
     for (final seed in vagPpeSeedEcus()) (seed.protocol, seed.request): seed.id,
@@ -409,8 +409,7 @@ class DiscoveryState {
     final ecus = _mergeByRequestHeader({
       for (final MapEntry(:key, :value)
           in (json['ecus'] as Map<dynamic, dynamic>? ?? {}).entries)
-        if (key != phantomEcu11EcuId &&
-            value['requestHeader'] != tyreRequestHeader)
+        if (key != phantomEcu11EcuId)
           key as String: EcuInfo.fromJson(value as Map<String, dynamic>),
     });
     if ((json['multiDidRulesVersion'] as int? ?? 1) < multiDidRulesVersion) {

@@ -46,9 +46,9 @@ final String finSignalId = signalIdFor('module6', finCommand);
 /// tyre data only while the vehicle rolls: read at [tyresMinSpeedKmh] or
 /// more, its sensor slots carry values; below that it answers with a
 /// placeholder (pressure byte `FF`, temperature byte `A7`) from about 30 s
-/// on. No plan step addresses it: its slots ([tyresCommands]) are read as
+/// on. No plan step reads its slots ([tyresCommands]): they are read as
 /// one batch of one-shots, at most every [tyresReadInterval] and only at
-/// that speed.
+/// that speed. Discovery scans it under the same module id.
 const String tyresModuleId = 'tyres';
 const String tyresRequestHeader = '70B';
 const String tyresResponseHeader = '775';

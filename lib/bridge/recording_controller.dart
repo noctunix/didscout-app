@@ -1749,12 +1749,15 @@ class RecordingController extends ChangeNotifier {
       // Whatever the outcome, this read is done: obdbridge reports the
       // rest of a batch as cancelled once one read on the ECU drew no
       // answer.
-      _tyresPending.remove(result.signalId);
+      final ownRead = _tyresPending.remove(result.signalId);
       // A result arriving after the recording stopped must not refill
       // what ending it cleared.
       if (_vehicleDataReadsAllowed && _holdTyreExchange(result)) {
         unawaited(_pollLiveState());
       }
+      // Discovery scans the tyre ECU under the same signal ids: a result
+      // no tyre batch waits for answers a read of its scan.
+      if (!ownRead) _discoveryExecutor?.deliverOneShotResult(result);
     } else if (result.signalId == battery12vSignalId &&
         _battery12vRequestedAt != null) {
       _battery12vRequestedAt = null;

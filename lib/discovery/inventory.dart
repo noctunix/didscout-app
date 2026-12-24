@@ -15,19 +15,12 @@ const int phantomEcu11RequestId = 0x700;
 /// Module id a sweep hit at [phantomEcu11RequestId] was persisted under.
 const String phantomEcu11EcuId = 'ecus11-700';
 
-/// Request header of the tyre pressure ECU, which only the recording's own
-/// tyre reads address.
-const String tyreRequestHeader = '70B';
-
 /// 11-bit manufacturer-ECU request ids: 0x700-0x7EF, excluding the
-/// legislative functional broadcast 0x7DF (mode 01/OBDonUDS, not here),
-/// [phantomEcu11RequestId] and the tyre ECU ([tyreRequestHeader]).
+/// legislative functional broadcast 0x7DF (mode 01/OBDonUDS, not here)
+/// and [phantomEcu11RequestId].
 final List<int> ecu11RequestIds = [
   for (var request = 0x700; request < 0x7F0; request++)
-    if (request != 0x7DF &&
-        request != phantomEcu11RequestId &&
-        request != int.parse(tyreRequestHeader, radix: 16))
-      request,
+    if (request != 0x7DF && request != phantomEcu11RequestId) request,
 ];
 
 /// Identification DIDs read for every newly found ECU, in scan order --
@@ -168,8 +161,10 @@ final Ecu29Scheme vag29Scheme = Ecu29Scheme(
   return (module, step);
 }
 
-/// Known ECUs the vag-ppe profile seeds the discovery state with, so they
-/// get DID-scanned right away without needing generic discovery.
+/// Known ECUs the discovery state is seeded with, so they get DID-scanned
+/// right away without needing generic discovery: those the vag-ppe profile
+/// names, and the tyre pressure monitor under the module id of the
+/// recording's own tyre reads, so that all reads of it share one module.
 List<({String id, String request, String response, int protocol})>
 vagPpeSeedEcus() => [
   for (final module in vagPpeModules)
@@ -179,4 +174,5 @@ vagPpeSeedEcus() => [
       response: module.response,
       protocol: int.parse(module.protocol),
     ),
+  (id: 'tyres', request: '70B', response: '775', protocol: 6),
 ];
