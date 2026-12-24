@@ -415,6 +415,20 @@ void main() {
       expect(state.ecus['motor-rear']!.discovered, {'0100'});
     });
 
+    test('an oversized identification reply is no name', () {
+      final state = DiscoveryState.fromJson({
+        'ecus': {
+          'ecus11-7B0': ecuJson(
+            request: '7B0',
+            protocol: 6,
+            identification: {'F197': 'OVERFLOW'},
+          ),
+        },
+      });
+
+      expect(state.ecus['ecus11-7B0']!.f197Name, isNull);
+    });
+
     test('a name replaces a failed identification status', () {
       final state = DiscoveryState.fromJson({
         'ecus': {

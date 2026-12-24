@@ -7,7 +7,7 @@ import 'inventory.dart';
 /// What the discovery engine stores under an identification DID in
 /// place of a decoded value when the read didn't return one.
 final RegExp _identificationStatus = RegExp(
-  r'^(OK|MISSING|NO DATA|NRC [0-9A-F]{2}|TIMEOUT|TRANSPORT_ERROR|CANCELLED)$',
+  r'^(OK|MISSING|NO DATA|NRC [0-9A-F]{2}|TIMEOUT|OVERFLOW|TRANSPORT_ERROR|CANCELLED)$',
 );
 
 /// How one discovered DID's value has behaved across the recurring reads
