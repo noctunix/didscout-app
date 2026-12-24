@@ -295,6 +295,41 @@ void main() {
       expect(waits, [testplanDeadlineBase + testplanDeadlinePerStep * 11]);
     });
 
+    test('a group with a probe on a chassis ECU waits three minutes longer '
+        'for its results, any other group does not', () async {
+      TestplanProbe faultMemory(String moduleId, String request) =>
+          TestplanProbe(
+            group: TestplanGroup.faultMemory,
+            moduleId: moduleId,
+            requestHeader: request,
+            responseHeader: '7FF',
+            protocol: 6,
+            command: '1902FF',
+            description: 'test probe',
+          );
+      final waits = <Duration>[];
+      final check = TestplanCheck(
+        executor: FakeExecutor(),
+        probes: [
+          probe('222AF7'),
+          faultMemory('tpAirbag', '715'),
+          faultMemory('tpCluster', '714'),
+        ],
+        delay: (duration) {
+          waits.add(duration);
+          return Future<void>.delayed(Duration.zero);
+        },
+      );
+
+      await check.runForPhase(MarkerPhase.drive);
+
+      expect(waits, [
+        const Duration(seconds: 15 + 2),
+        const Duration(seconds: 15 + 2 * 2 + 180),
+        const Duration(seconds: 15 + 2 * 2 + 180),
+      ]);
+    });
+
     test('a timed-out probe is answered and never resent again', () async {
       final executor = FakeExecutor();
       final probeA = probe('222AF7');

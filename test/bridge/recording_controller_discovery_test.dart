@@ -644,6 +644,49 @@ void main() {
     await controller.stop();
   });
 
+  test('the discovery engine knows the chassis ECUs as gated, and both the '
+      'start and a phase change end an asleep pause of one', () async {
+    DateTime inTwoHours() =>
+        DateTime.now().toUtc().add(const Duration(hours: 2));
+    persistedState = DiscoveryState(
+      ecus: {
+        'airbag': EcuInfo(
+          requestHeader: '715',
+          responseHeader: '77F',
+          protocol: 6,
+          asleepUntil: inTwoHours(),
+          noDataStreak: 5,
+        ),
+      },
+    );
+    final controller = makeController(settings: _focusOnlySettings);
+    await controller.start();
+
+    final engine = controller.discoveryEngineForTesting!;
+    expect(engine.gatedRequestHeaders, {
+      '70B',
+      '712',
+      '713',
+      '715',
+      '70C',
+      '753',
+      '756',
+    });
+    final airbag = engine.state.ecus['airbag']!;
+    expect(airbag.asleepUntil, isNull);
+    expect(airbag.noDataStreak, 0);
+
+    airbag
+      ..asleepUntil = inTwoHours()
+      ..noDataStreak = 3;
+    controller.addPhase(MarkerPhase.drive);
+
+    expect(airbag.asleepUntil, isNull);
+    expect(airbag.noDataStreak, 0);
+
+    await controller.stop();
+  });
+
   group('phase focus sampling', () {
     test("reads the current phase's focus ECUs only, under the plan's "
         'signal ids, leaving out stable DIDs', () async {

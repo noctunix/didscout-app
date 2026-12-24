@@ -39,6 +39,7 @@ import '../settings/settings_repository.dart';
 import 'bridge_read_executor.dart';
 import 'connection_status.dart';
 import 'didscout_policy.dart';
+import 'src/gated_groups.dart';
 import 'src/live_state_decoder.dart';
 import 'src/recording_plan.dart';
 import 'src/recording_signals.dart';
@@ -596,7 +597,8 @@ class RecordingController extends ChangeNotifier {
   /// to the session's marker sidecar file once one exists. Entering or
   /// leaving [MarkerPhase.charge] arms/disarms the charging-round reminder;
   /// [phase]'s focus ECUs replace the previous phase's in discovery and
-  /// focus sampling.
+  /// focus sampling, and discovery scans the chassis ECUs again whatever
+  /// pause it had them in.
   void addPhase(MarkerPhase phase) {
     markers.addPhase(phase);
     _chargeReminder.phaseChanged(phase);
@@ -605,7 +607,8 @@ class RecordingController extends ChangeNotifier {
     }
     _discoveryEngine
       ?..handlePhaseChange()
-      ..focusRequestHeaders = _focusRequestHeaders;
+      ..focusRequestHeaders = _focusRequestHeaders
+      ..gatedRequestHeaders = chassisGatedRequestHeaders;
     _focusMoverCursor = 0;
     _focusRestCursor = 0;
     _scheduleTestplanRun();
@@ -1771,12 +1774,15 @@ class RecordingController extends ChangeNotifier {
     );
     _discoveryExecutor = executor;
     _sessionDiscoveryHits = 0;
-    final engine = DiscoveryEngine(
-      executor: executor,
-      state: discoveryState,
-      onHit: (_, _, _) => _sessionDiscoveryHits++,
-      batchSize: _settings.discoveryBatchSize,
-    )..focusRequestHeaders = _focusRequestHeaders;
+    final engine =
+        DiscoveryEngine(
+            executor: executor,
+            state: discoveryState,
+            onHit: (_, _, _) => _sessionDiscoveryHits++,
+            batchSize: _settings.discoveryBatchSize,
+          )
+          ..focusRequestHeaders = _focusRequestHeaders
+          ..gatedRequestHeaders = chassisGatedRequestHeaders;
     _discoveryEngine = engine;
     _testplanCheck = TestplanCheck(
       executor: executor,

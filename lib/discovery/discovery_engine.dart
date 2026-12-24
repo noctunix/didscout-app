@@ -66,6 +66,16 @@ const Duration defaultBatchDeadlinePerStep = Duration(seconds: 2);
 /// [DiscoveryEngine.batchDeadlineBase]).
 const Duration defaultBatchDeadlineBase = Duration(seconds: 30);
 
+/// Added to the result-wait deadline of reads on an ECU in
+/// [DiscoveryEngine.gatedRequestHeaders]: such a read can wait about a
+/// minute for the next burst, and several such ECUs share one burst.
+const Duration gatedBatchDeadlineExtra = Duration(minutes: 3);
+
+/// Most slices on ECUs in [DiscoveryEngine.gatedRequestHeaders] that are
+/// in flight at once: two slices of [discoveryBatchSize] steps are about
+/// what one burst reads.
+const int maxGatedSlicesInFlight = 2;
+
 /// Default pause before retrying a batch [ReadExecutor.submit] rejected.
 const Duration defaultSubmitBackoff = Duration(seconds: 10);
 
@@ -309,6 +319,50 @@ class DiscoveryEngine {
   /// those with targeted discover ranges left -- the current vehicle
   /// phase's focus ECUs; empty while no phase is set.
   Set<String> focusRequestHeaders = const {};
+
+  Set<String> _gatedRequestHeaders = const {};
+
+  /// Request headers of the ECUs the vehicle admits only in bursts, while
+  /// certain other ECUs are left alone; empty unless set. A read on one of
+  /// them waits in the executor's queue for the next burst, so its results
+  /// get [gatedBatchDeadlineExtra] more time, [pump] keeps at most
+  /// [maxGatedSlicesInFlight] slices on such ECUs in flight and does not
+  /// count their waiting steps as a filled queue. Setting it wakes these
+  /// ECUs ([wakeGatedEcus]).
+  Set<String> get gatedRequestHeaders => _gatedRequestHeaders;
+
+  set gatedRequestHeaders(Set<String> requestHeaders) {
+    _gatedRequestHeaders = requestHeaders;
+    wakeGatedEcus();
+  }
+
+  /// Ends the asleep pause of every ECU in [gatedRequestHeaders] and resets
+  /// its NO DATA streak: such an ECU also leaves requests unanswered while
+  /// it is shut out, which says nothing about whether it sleeps.
+  void wakeGatedEcus() {
+    for (final ecu in state.ecus.values) {
+      if (_gatedRequestHeaders.contains(ecu.requestHeader)) {
+        ecu
+          ..asleepUntil = null
+          ..noDataStreak = 0;
+      }
+    }
+  }
+
+  bool _isGated(String ecuId) =>
+      _gatedRequestHeaders.contains(state.ecus[ecuId]?.requestHeader);
+
+  /// Steps of the in-flight slices on ECUs in [gatedRequestHeaders] that
+  /// have no result yet.
+  int get _gatedStepsWaiting {
+    var steps = 0;
+    for (final MapEntry(key: ecuId, value: slice) in _inFlight.entries) {
+      if (_isGated(ecuId)) {
+        steps += slice.remaining.length;
+      }
+    }
+    return steps;
+  }
 
   String? _lastResultSummary;
   final List<DateTime> _recentReads = [];
@@ -554,10 +608,15 @@ class DiscoveryEngine {
       }
     }
 
-    final deadline = _deadlineFor(queuedAhead + steps.length);
+    final queuedSteps = queuedAhead + steps.length;
     return [
       for (final slice in prepared)
-        _awaitAndFinalizeSlice(slice, completers, deadline, now),
+        _awaitAndFinalizeSlice(
+          slice,
+          completers,
+          _deadlineFor(queuedSteps, state.ecus[slice.ecuId]!.requestHeader),
+          now,
+        ),
     ];
   }
 
@@ -674,8 +733,14 @@ class DiscoveryEngine {
     );
   }
 
-  Duration _deadlineFor(int queuedSteps) =>
-      batchDeadlineBase + batchDeadlinePerStep * queuedSteps;
+  /// How long the results of reads on the ECU at [requestHeader] may take
+  /// with [queuedSteps] steps queued ahead of or with them.
+  Duration _deadlineFor(int queuedSteps, String? requestHeader) =>
+      batchDeadlineBase +
+      batchDeadlinePerStep * queuedSteps +
+      (_gatedRequestHeaders.contains(requestHeader)
+          ? gatedBatchDeadlineExtra
+          : Duration.zero);
 
   Future<ProbeResult?> _awaitStepOrDeadline(
     String signalId,
@@ -697,7 +762,8 @@ class DiscoveryEngine {
 
   /// Submits [steps] against [modules] and awaits every result, up to a
   /// deadline of [batchDeadlineBase] plus [batchDeadlinePerStep] per step
-  /// queued ahead of or with them;
+  /// queued ahead of or with them, plus [gatedBatchDeadlineExtra] for a
+  /// step on an ECU in [gatedRequestHeaders];
   /// used by the sequential inventory/identification flows, which (unlike
   /// discovery batches) have no per-DID scan state to finalize and simply
   /// want every step's answer or null. Retries a rejected submit after
@@ -737,13 +803,16 @@ class DiscoveryEngine {
       }
     }
 
-    final deadline = _deadlineFor(queuedAhead + steps.length);
+    final queuedSteps = queuedAhead + steps.length;
+    final requestHeaders = {
+      for (final module in modules) module.id: module.requestHeader,
+    };
     return Future.wait([
       for (final step in steps)
         _awaitStepOrDeadline(
           step.signalId,
           completers[step.signalId]!,
-          deadline,
+          _deadlineFor(queuedSteps, requestHeaders[moduleIdOf(step.signalId)]),
         ),
     ]);
   }
@@ -1581,6 +1650,13 @@ class DiscoveryEngine {
   /// once every few rounds. Every such ECU in [focusRequestHeaders]
   /// follows next, also every round, as far as the round has room.
   ///
+  /// An ECU in [gatedRequestHeaders] gets a batch only while fewer than
+  /// [maxGatedSlicesInFlight] slices on such ECUs are in flight or in the
+  /// round. Their steps wait for the next burst wherever they are queued,
+  /// so they count neither against [minQueueDepth] nor against
+  /// [maxQueueDepth]: a few of them waiting must not keep every other ECU
+  /// from being scanned.
+  ///
   /// The remaining room is filled starting from just after wherever the
   /// previous round left off ([_roundRobinCursor]) rather than always from
   /// the first known ECU: an ECU with a long scan order always has more
@@ -1603,7 +1679,8 @@ class DiscoveryEngine {
       }
       await nameUnnamedEcus(now);
     }
-    if (_suspended || executor.queueDepth >= minQueueDepth) {
+    if (_suspended ||
+        max(executor.queueDepth - _gatedStepsWaiting, 0) >= minQueueDepth) {
       return;
     }
     final keys = state.ecus.keys.toList();
@@ -1611,10 +1688,15 @@ class DiscoveryEngine {
       return;
     }
     final round = <String>[];
-    bool roundFull() => round.length * batchSize >= maxQueueDepth;
+    final gatedInFlight = _inFlight.keys.where(_isGated).length;
+    int gatedInRound() => round.where(_isGated).length;
+    bool roundFull() =>
+        (round.length - gatedInRound()) * batchSize >= maxQueueDepth;
     bool eligible(String ecuId) =>
         !round.contains(ecuId) &&
         !_inFlight.containsKey(ecuId) &&
+        (!_isGated(ecuId) ||
+            gatedInFlight + gatedInRound() < maxGatedSlicesInFlight) &&
         _scannable(ecuId, stationary: stationary, now: now);
 
     void addPreferred(bool Function(String ecuId, EcuInfo ecu) preferred) {

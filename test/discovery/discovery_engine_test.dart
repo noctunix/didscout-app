@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:didscout_app/discovery/did_order.dart';
@@ -3133,6 +3134,289 @@ void main() {
       await engine.runDiscoveryBatch('test', now);
 
       expect(executor.submittedSteps.last.command, '222A0FF1892A03');
+
+      engine.dispose();
+    });
+  });
+
+  group('gated ECUs', () {
+    const usualDeadline = Duration(seconds: 30 + 2 * 16);
+
+    EcuInfo ecu(String requestHeader) => EcuInfo(
+      requestHeader: requestHeader,
+      responseHeader: '7FF',
+      protocol: 6,
+      discoverRanges: [(0x2A00, 0x2A0F)],
+      identification: {'F197': 'Test'},
+    );
+
+    List<String> firstBatchSignalIds(String ecuId) => [
+      for (var did = 0x2A00; did <= 0x2A0F; did++)
+        signalIdFor(ecuId, '22${hex4(did)}'),
+    ];
+
+    Set<String> submittedModules(FakeExecutor executor) => {
+      for (final step in executor.submittedSteps) moduleIdOf(step.signalId),
+    };
+
+    ProbeResult ok(String signalId) => ProbeResult(
+      signalId: signalId,
+      status: const ProbeOk(),
+      payload: const [1],
+      at: now,
+    );
+
+    test('a slice on a gated ECU is still booked when its results arrive '
+        'after the usual deadline, one on any other ECU is not', () async {
+      Future<int> foundAfterUsualDeadline(String requestHeader) async {
+        final executor = FakeExecutor();
+        final state = DiscoveryState();
+        state.ecus['test'] = ecu(requestHeader);
+        final timers = <(Duration, Completer<void>)>[];
+        final engine = DiscoveryEngine(
+          executor: executor,
+          state: state,
+          onHit: (_, _, _) {},
+          delay: (duration) {
+            final timer = Completer<void>();
+            timers.add((duration, timer));
+            return timer.future;
+          },
+        )..gatedRequestHeaders = {'713'};
+        final signalIds = firstBatchSignalIds('test');
+        executor.droppedSignalIds.addAll(signalIds);
+
+        final batch = engine.runDiscoveryBatch('test', now);
+        await settleDiscovery();
+        for (final (duration, timer) in timers) {
+          if (duration <= usualDeadline) timer.complete();
+        }
+        await settleDiscovery();
+        signalIds.map(ok).forEach(executor.deliver);
+        await settleDiscovery();
+        for (final (_, timer) in timers) {
+          if (!timer.isCompleted) timer.complete();
+        }
+        final found = await batch;
+        engine.dispose();
+        return found.length;
+      }
+
+      expect(await foundAfterUsualDeadline('713'), 16);
+      expect(await foundAfterUsualDeadline('7A1'), 0);
+    });
+
+    test('a slice on a gated ECU waits three minutes longer for its results '
+        'than the one of another ECU in the same round', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState();
+      state.ecus['gated'] = ecu('713');
+      state.ecus['plain'] = ecu('7A1');
+      final waits = <Duration>[];
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+        delay: (duration) {
+          waits.add(duration);
+          return Future<void>.delayed(Duration.zero);
+        },
+      )..gatedRequestHeaders = {'713'};
+      executor.respond = (step) => ok(step.signalId);
+
+      await engine.runDiscoveryBatchGroup(['gated', 'plain'], now);
+
+      const roundDeadline = Duration(seconds: 30 + 2 * 32);
+      expect(waits.where((wait) => wait == roundDeadline), hasLength(16));
+      expect(
+        waits.where(
+          (wait) => wait == roundDeadline + const Duration(minutes: 3),
+        ),
+        hasLength(16),
+      );
+      expect(waits, hasLength(32));
+
+      engine.dispose();
+    });
+
+    test('an identification read on a gated ECU waits three minutes longer '
+        'than the one on another ECU in the same batch', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState();
+      final waits = <Duration>[];
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+        delay: (duration) {
+          waits.add(duration);
+          return Future<void>.delayed(Duration.zero);
+        },
+      )..gatedRequestHeaders = {'713'};
+      state.ecus
+        ..clear()
+        ..['gated'] = (ecu('713')..identification.clear())
+        ..['plain'] = (ecu('7A1')..identification.clear());
+      executor.respond = (step) => ProbeResult(
+        signalId: step.signalId,
+        status: const ProbeOk(),
+        payload: 'Name'.codeUnits,
+        at: now,
+      );
+
+      await engine.nameUnnamedEcus(now);
+
+      expect(waits, [
+        const Duration(seconds: 30 + 2 * 2 + 180),
+        const Duration(seconds: 30 + 2 * 2),
+      ]);
+      expect(state.ecus['gated']!.f197Name, 'Name');
+
+      engine.dispose();
+    });
+
+    test('setting the gated headers ends the asleep pause and the NO DATA '
+        'streak of those ECUs only', () {
+      final asleepUntil = now.add(const Duration(hours: 2));
+      EcuInfo asleep(String requestHeader) => EcuInfo(
+        requestHeader: requestHeader,
+        protocol: 6,
+        asleepUntil: asleepUntil,
+        noDataStreak: 5,
+      );
+      final state = DiscoveryState()
+        ..ecus['brakes'] = asleep('713')
+        ..ecus['radar'] = asleep('756')
+        ..ecus['other'] = asleep('7A1');
+      final engine = DiscoveryEngine(
+        executor: FakeExecutor(),
+        state: state,
+        onHit: (_, _, _) {},
+      );
+      expect(state.ecus['brakes']!.asleepUntil, asleepUntil);
+      expect(engine.hasDiscoveryWork('brakes', now), isFalse);
+
+      engine.gatedRequestHeaders = {'713', '756'};
+
+      for (final id in ['brakes', 'radar']) {
+        expect(state.ecus[id]!.asleepUntil, isNull, reason: id);
+        expect(state.ecus[id]!.noDataStreak, 0, reason: id);
+        expect(engine.hasDiscoveryWork(id, now), isTrue, reason: id);
+      }
+      expect(state.ecus['other']!.asleepUntil, asleepUntil);
+      expect(state.ecus['other']!.noDataStreak, 5);
+
+      engine.dispose();
+    });
+
+    test('two gated slices waiting for their burst do not keep pump from '
+        'giving another ECU a round; ungated, they fill the queue', () async {
+      Future<Set<String>> secondRound(Set<String> gatedRequestHeaders) async {
+        final executor = FakeExecutor();
+        final state = DiscoveryState(
+          inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+        );
+        final engine = DiscoveryEngine(
+          executor: executor,
+          state: state,
+          onHit: (_, _, _) {},
+          delay: (_) => Completer<void>().future,
+        )..gatedRequestHeaders = gatedRequestHeaders;
+        state.ecus
+          ..clear()
+          ..['steering'] = ecu('712')
+          ..['brakes'] = ecu('713');
+        executor.droppedSignalIds
+          ..addAll(firstBatchSignalIds('steering'))
+          ..addAll(firstBatchSignalIds('brakes'));
+        executor.respond = (step) => ok(step.signalId);
+
+        await engine.pump(stationary: true, now: now);
+        await settleDiscovery();
+        expect(submittedModules(executor), {'steering', 'brakes'});
+        expect(executor.queueDepth, 32);
+        expect(engine.minQueueDepth, 32);
+
+        state.ecus['plain'] = ecu('7A1');
+        executor.submittedSteps.clear();
+        await engine.pump(stationary: true, now: now);
+        await settleDiscovery();
+
+        engine.dispose();
+        return submittedModules(executor);
+      }
+
+      expect(await secondRound({'712', '713'}), {'plain'});
+      expect(await secondRound(const {}), isEmpty);
+    });
+
+    test('a third gated ECU gets no slice while two are in flight, and gets '
+        'one once one of them is through', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState(
+        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+      );
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+        delay: (_) => Completer<void>().future,
+      )..gatedRequestHeaders = {'712', '713', '715'};
+      state.ecus
+        ..clear()
+        ..['steering'] = ecu('712')
+        ..['brakes'] = ecu('713')
+        ..['airbag'] = ecu('715');
+      executor.droppedSignalIds
+        ..addAll(firstBatchSignalIds('steering'))
+        ..addAll(firstBatchSignalIds('brakes'));
+      executor.respond = (step) => ok(step.signalId);
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+      expect(submittedModules(executor), {'steering', 'brakes'});
+
+      executor.submittedSteps.clear();
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+      expect(executor.submittedSteps, isEmpty);
+      expect(state.ecus['airbag']!.scanPosition, 0);
+
+      firstBatchSignalIds('steering').map(ok).forEach(executor.deliver);
+      await settleDiscovery();
+      expect(state.ecus['steering']!.scanPosition, 16);
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(submittedModules(executor), {'airbag'});
+      expect(state.ecus['airbag']!.scanPosition, 16);
+
+      engine.dispose();
+    });
+
+    test('gated ECUs in a round take no room from the others', () async {
+      final executor = FakeExecutor();
+      final state = DiscoveryState(
+        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+      );
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+        // One ECU's worth (16 DIDs) per round.
+        maxQueueDepth: 16,
+      )..gatedRequestHeaders = {'712', '713'};
+      state.ecus
+        ..clear()
+        ..['steering'] = ecu('712')
+        ..['brakes'] = ecu('713')
+        ..['plain'] = ecu('7A1');
+      executor.respond = (step) => ok(step.signalId);
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(submittedModules(executor), {'steering', 'brakes', 'plain'});
 
       engine.dispose();
     });

@@ -10,9 +10,11 @@ library;
 import 'dart:async';
 
 import '../bridge/didscout_policy.dart' show DidscoutPolicy;
+import '../bridge/src/gated_groups.dart' show isChassisGatedRequestHeader;
 import '../bridge/vag_ppe_plan_data.dart' show vagPpeModules;
 import '../capture/fault_memory.dart';
 import '../session/session_markers.dart' show MarkerPhase;
+import 'discovery_engine.dart' show gatedBatchDeadlineExtra;
 import 'inventory.dart' show ecu11ReceiveFilter, ecu11ReceiveMask;
 import 'probe.dart';
 
@@ -20,7 +22,9 @@ import 'probe.dart';
 /// [testplanDeadlinePerStep] per probe in the group and per read queued
 /// ahead of it -- the same base/
 /// per-step idiom `DiscoveryEngine` uses for its own batches, sized for a
-/// one-shot group of at most a few dozen probes.
+/// one-shot group of at most a few dozen probes. A group with a probe on a
+/// chassis ECU gets [gatedBatchDeadlineExtra] on top: that probe waits for
+/// the ECU's next burst.
 const Duration testplanDeadlineBase = Duration(seconds: 15);
 
 /// Added to [testplanDeadlineBase] once per probe in a group and once per
@@ -510,9 +514,13 @@ class TestplanCheck {
       }
       return false;
     }
+    final gated = due.any(
+      (state) => isChassisGatedRequestHeader(state.probe.requestHeader),
+    );
     final deadline =
         testplanDeadlineBase +
-        testplanDeadlinePerStep * (queuedAhead + steps.length);
+        testplanDeadlinePerStep * (queuedAhead + steps.length) +
+        (gated ? gatedBatchDeadlineExtra : Duration.zero);
     final results = await Future.wait([
       for (final state in due)
         _awaitProbeOrDeadline(
