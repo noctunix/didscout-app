@@ -107,9 +107,11 @@ DiscoveryUiState buildDiscoveryUiState({
   }
 
   // Mirrors `DiscoveryEngine.pump`'s own order: inventory runs before any
-  // ECU scan batch while stationary, so it takes display priority too.
+  // ECU scan batch while stationary, so it takes display priority too. An
+  // 11-bit sweep through a gated group runs alongside the scan instead,
+  // one address per burst, and does not hold it up.
   final incompleteInventory = !engine.state.inventoryStagesDone.containsAll([
-    'ecus11',
+    if (engine.sweepGatedGroupId == null) 'ecus11',
     ecu29Scheme.stage,
     vag29Scheme.stage,
   ]);

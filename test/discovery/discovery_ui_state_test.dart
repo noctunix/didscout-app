@@ -45,6 +45,41 @@ void main() {
     engine.dispose();
   });
 
+  test('an 11-bit sweep through a gated group does not hide the scan', () {
+    DiscoveryUiState uiState({required String? sweepGatedGroupId}) {
+      final state = DiscoveryState(inventoryStagesDone: {'ecus29', 'vag29'});
+      state.ecus['ecu1'] = EcuInfo(
+        requestHeader: '7B0',
+        responseHeader: '7B8',
+        protocol: 6,
+        discoverRanges: [(0x2A00, 0x2A0F)],
+        identification: {'F197': 'Climate control'},
+      );
+      final engine = DiscoveryEngine(
+        executor: FakeExecutor(),
+        state: state,
+        onHit: (_, _, _) {},
+      )..sweepGatedGroupId = sweepGatedGroupId;
+      final result = buildDiscoveryUiState(
+        engine: engine,
+        stationary: true,
+        now: now,
+        sessionHits: 0,
+      );
+      engine.dispose();
+      return result;
+    }
+
+    expect(
+      uiState(sweepGatedGroupId: 'chassis').activity,
+      DiscoveryActivity.scanning,
+    );
+    expect(
+      uiState(sweepGatedGroupId: null).activity,
+      DiscoveryActivity.inventory,
+    );
+  });
+
   test('an eligible ECU with pending work reports scanning with its name', () {
     final state = DiscoveryState(
       inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
