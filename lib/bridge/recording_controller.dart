@@ -97,6 +97,16 @@ class _ExperimentCapture {
 /// session reset discards the queue) must not block the next tap forever.
 const Duration _battery12vRequestTimeout = Duration(seconds: 15);
 
+/// How long the results of a tyre batch are waited for before another one
+/// may be queued: the deadline a discovery batch that size on a chassis
+/// ECU gets. The batch can wait about a minute for the group's next burst,
+/// and a result that never arrives (a session reset discards the queue)
+/// must not block tyre reads forever.
+final Duration _tyresResultTimeout =
+    defaultBatchDeadlineBase +
+    defaultBatchDeadlinePerStep * tyresCommands.length +
+    gatedBatchDeadlineExtra;
+
 /// [RecordingController]'s state machine. UI code decides what to show and
 /// which buttons to enable purely from [RecordingController.phase] (plus
 /// [RecordingController.canStart]/[canStop]/[canShare]), never by re-deriving
@@ -131,7 +141,6 @@ class RecordingController extends ChangeNotifier {
     DateTime Function()? clock,
     this._scanDurationMs = 8000,
     Duration tickInterval = const Duration(seconds: 5),
-    Duration tyreWatchInterval = const Duration(seconds: 1),
     this._discoveryPumpInterval = const Duration(seconds: 2),
     this._focusSampleInterval = phaseFocusSampleInterval,
     Duration testplanInitialDelay = const Duration(seconds: 8),
@@ -152,8 +161,6 @@ class RecordingController extends ChangeNotifier {
        // constructor parameter name must stay public for tests to pass it.
        // ignore: prefer_initializing_formals
        _tickInterval = tickInterval,
-       // ignore: prefer_initializing_formals
-       _tyreWatchInterval = tyreWatchInterval,
        // ignore: prefer_initializing_formals
        _testplanInitialDelay = testplanInitialDelay,
        _loadSettings = loadSettings ?? const SettingsRepository().load,
@@ -187,16 +194,22 @@ class RecordingController extends ChangeNotifier {
 
   DateTime _now() => (_clock ?? DateTime.now)();
 
-  final Duration _tyreWatchInterval;
-  Timer? _tyreWatchTimer;
-  bool _tyreWatchInFlight = false;
   bool _oneShotEventsAttached = false;
-  int? _tyreProbeSeenAtEpochMs;
 
-  /// Tyre values by quantity with the time they were read: the probe and
-  /// its follow-up reads land in different places, and a NO DATA probe must
-  /// not erase what an earlier one measured.
+  /// Tyre values by quantity with the time they were read, kept until the
+  /// recording stops: below [tyresMinSpeedKmh] the slots are not read, and
+  /// a read without values must not erase what an earlier one measured.
   final Map<ReadingQuantity, ({num value, DateTime at})> _tyreHeld = {};
+
+  /// Signal ids of the last accepted tyre batch whose results have not
+  /// arrived yet.
+  final Set<String> _tyresPending = {};
+
+  /// When the bridge accepted the last tyre batch of this recording.
+  DateTime? _tyresAcceptedAt;
+
+  /// Whether a tyre batch's enqueue call has not returned yet.
+  bool _tyresQueuing = false;
 
   /// The latest 12 V battery state, kept when a later read fails.
   ({Battery12vReading reading, DateTime at})? _battery12vHeld;
@@ -433,10 +446,17 @@ class RecordingController extends ChangeNotifier {
     }
   }
 
-  bool _isStationary(DateTime now) {
+  bool _isStationary(DateTime now) => _freshSpeedKmh(now) == 0;
+
+  /// The vehicle's speed while its reading is still fresh
+  /// ([AppSettings.speedFreshnessWindow]) at [now]; null otherwise.
+  int? _freshSpeedKmh(DateTime now) {
     final readAt = _speedReadAt;
-    if (_liveInfo.speedKmh != 0 || readAt == null) return false;
-    return now.difference(readAt) <= _settings.speedFreshnessWindow;
+    if (readAt == null ||
+        now.difference(readAt) > _settings.speedFreshnessWindow) {
+      return null;
+    }
+    return _liveInfo.speedKmh;
   }
 
   /// The adapter [start] last connected to — kept across a stop→start
@@ -1502,19 +1522,12 @@ class RecordingController extends ChangeNotifier {
   void _startTicking() {
     _tickTimer?.cancel();
     _tickTimer = Timer.periodic(_tickInterval, (_) => unawaited(_tick()));
-    _tyreWatchTimer?.cancel();
-    _tyreWatchTimer = Timer.periodic(
-      _tyreWatchInterval,
-      (_) => unawaited(_watchTyreProbe()),
-    );
   }
 
   void _stopTicking() {
     _tickTimer?.cancel();
     _tickTimer = null;
     _finReadQueued = false;
-    _tyreWatchTimer?.cancel();
-    _tyreWatchTimer = null;
     _liveInfo = LiveVehicleInfo.empty;
     _speedReadAt = null;
     _linkState = null;
@@ -1591,11 +1604,67 @@ class RecordingController extends ChangeNotifier {
     if (!accepted) _finReadQueued = false;
   }
 
+  /// Queues the reads of the four tyre slots ([tyresCommands]) as one
+  /// batch of priority one-shots, which the poller reads in the chassis
+  /// group's next burst. Queues nothing unless reads are allowed, the
+  /// vehicle's speed is fresh and at least [tyresMinSpeedKmh], the last
+  /// accepted batch is at least [minInterval] old and all of its results
+  /// have arrived or [_tyresResultTimeout] has passed. A batch the bridge
+  /// refuses counts as not queued.
+  Future<void> _readTyres({required Duration minInterval}) async {
+    if (!_vehicleDataReadsAllowed || _tyresQueuing) return;
+    final now = _now();
+    final speedKmh = _freshSpeedKmh(now);
+    if (speedKmh == null || speedKmh < tyresMinSpeedKmh) return;
+    if (_tyresAcceptedAt case final acceptedAt?) {
+      final sinceAccepted = now.difference(acceptedAt);
+      if (sinceAccepted < minInterval) return;
+      if (_tyresPending.isNotEmpty) {
+        if (sinceAccepted < _tyresResultTimeout) return;
+        _tyresPending.clear();
+      }
+    }
+    _tyresQueuing = true;
+    var accepted = false;
+    try {
+      accepted =
+          await _bridge.enqueueOneShot(
+            [withGatedGroups(tyresModule())],
+            [
+              for (final MapEntry(key: signalId, value: command)
+                  in tyresCommands.entries)
+                ObdStepMessage(
+                  signalId: signalId,
+                  moduleId: tyresModuleId,
+                  command: command,
+                  responseHeader: tyresResponseHeader,
+                  intervalMs: 0,
+                  priority: true,
+                ),
+            ],
+          ) ==
+          ObdOneShotEnqueueResultMessage.accepted;
+    } catch (_) {
+      // No link or no recording: a later tick tries again.
+    } finally {
+      _tyresQueuing = false;
+    }
+    // A recording that ended meanwhile has dropped the batch with its
+    // queue.
+    if (!accepted || !_vehicleDataReadsAllowed) return;
+    _tyresAcceptedAt = now;
+    _tyresPending.addAll(tyresCommands.keys);
+  }
+
   void _handleOneShotResult(ObdSignalExchangeMessage result) {
     if (result.signalId == finSignalId) {
       return;
     }
-    if (tyresFollowUpCommands.containsKey(result.signalId)) {
+    if (tyresCommands.containsKey(result.signalId)) {
+      // Whatever the outcome, this read is done: obdbridge reports the
+      // rest of a batch as cancelled once one read on the ECU drew no
+      // answer.
+      _tyresPending.remove(result.signalId);
       // A result arriving after the recording stopped must not refill
       // what ending it cleared.
       if (_vehicleDataReadsAllowed && _holdTyreExchange(result)) {
@@ -1724,36 +1793,6 @@ class RecordingController extends ChangeNotifier {
     final held = _battery12vHeld;
     if (held != null && held.at.isAfter(at)) return;
     _battery12vHeld = (reading: reading, at: at);
-  }
-
-  /// Looks for a new answer to the recurring tyre probe and holds the
-  /// values it carries. The poller reads the probe's follow-ups by itself;
-  /// their results arrive through [_handleOneShotResult].
-  Future<void> _watchTyreProbe() async {
-    if (_tyreWatchInFlight) return;
-    _tyreWatchInFlight = true;
-    try {
-      final state = await _bridge.liveState([tyresProbeSignalId]);
-      final exchange = state.exchanges
-          .where((e) => e.signalId == tyresProbeSignalId)
-          .firstOrNull;
-      final receivedAtEpochMs = exchange?.receivedAtEpochMs;
-      if (exchange == null ||
-          receivedAtEpochMs == null ||
-          receivedAtEpochMs == _tyreProbeSeenAtEpochMs) {
-        return;
-      }
-      // An answer fetched while the recording stopped must not refill
-      // what stopping cleared.
-      if (_tyreWatchTimer == null) return;
-      _tyreProbeSeenAtEpochMs = receivedAtEpochMs;
-      _holdTyreExchange(exchange);
-    } catch (_) {
-      // Best effort: without a link or a recording there is no probe to
-      // watch.
-    } finally {
-      _tyreWatchInFlight = false;
-    }
   }
 
   /// Starts the discovery engine, focus sampling ([_sampleFocus]) and
@@ -2028,7 +2067,8 @@ class RecordingController extends ChangeNotifier {
     _battery12vHeld = null;
     _vehicleData.clear();
     _battery12vRequestedAt = null;
-    _tyreProbeSeenAtEpochMs = null;
+    _tyresPending.clear();
+    _tyresAcceptedAt = null;
     if (discoveryState != null) {
       try {
         await _saveDiscoveryState(discoveryState);
@@ -2051,6 +2091,7 @@ class RecordingController extends ChangeNotifier {
   Future<void> _tick() async {
     if (!_finReadQueued) unawaited(_readFinOnce());
     await _pollLiveState();
+    unawaited(_readTyres(minInterval: tyresReadInterval));
     await _pollConnectionStatus();
     if (_chargeReminder.checkDue()) {
       _chargeReminderVisible = true;

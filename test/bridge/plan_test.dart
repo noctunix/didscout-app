@@ -20,10 +20,9 @@ void main() {
   test('every known profile DID is read, plus the base signals', () {
     final known = _readableProfileDids();
     // Speed, energy, range, odometer, outside temp., charging power,
-    // battery temp., the tyre probe and its three follow-ups, the BMS's
-    // 06C7/06C8/0319/0340/0588/271D, plus 22F449/22F442; none of them is
-    // also a profile DID.
-    expect(plan.steps.length, known + 19);
+    // battery temp., the BMS's 06C7/06C8/0319/0340/0588/271D, plus
+    // 22F449/22F442; none of them is also a profile DID.
+    expect(plan.steps.length, known + 15);
   });
 
   test('no module is exempt from the quiet-module backoff', () {
@@ -45,7 +44,6 @@ void main() {
       'vag29-7B_221e10',
       'vag29-7B_220319',
       'vag29-7B_220340',
-      'tyres_2218a0',
       'vag29-7B_2206c7',
       'module6_222af7',
       'vag29-7B_220588',
@@ -57,29 +55,17 @@ void main() {
     expect(plan.steps.where((s) => !s.priority), isNotEmpty);
   });
 
-  test('the tyre module has exactly one recurring step, every 120 s', () {
-    final steps = plan.steps
-        .where((s) => s.moduleId == 'tyres' && s.followUpOf == null)
-        .toList();
-    expect([for (final s in steps) s.command], ['2218A0']);
-    expect(steps.single.intervalMs, 120000);
-  });
-
-  test('the other three tyre slots are follow-ups of the probe', () {
-    final followUps = plan.steps.where((s) => s.followUpOf != null).toList();
-    expect(
-      {for (final s in followUps) s.signalId: s.command},
-      {
-        'tyres_2218a1': '2218A1',
-        'tyres_2218a2': '2218A2',
-        'tyres_2218a3': '2218A3',
-      },
-    );
-    for (final step in followUps) {
-      expect(step.followUpOf, 'tyres_2218a0', reason: step.signalId);
-      expect(step.moduleId, 'tyres', reason: step.signalId);
-      expect(step.responseHeader, '775', reason: step.signalId);
-      expect(step.runOnce, isFalse, reason: step.signalId);
+  test('the plan carries the tyre module in the chassis group and no step '
+      'on it', () {
+    for (final planned in [plan, RecordingController.buildPlanForTesting()]) {
+      final tyres = planned.modules.singleWhere((m) => m.moduleId == 'tyres');
+      expect(tyres.gatedGroupId, 'chassis');
+      expect(planned.steps.where((s) => s.moduleId == 'tyres'), isEmpty);
+      expect(
+        planned.steps.where((s) => s.command.startsWith('2218A')),
+        isEmpty,
+      );
+      expect(planned.steps.where((s) => s.followUpOf != null), isEmpty);
     }
   });
 
@@ -262,10 +248,10 @@ void main() {
   });
 
   test('the planned read rate stays well below the adapter limit', () {
-    // A follow-up has no interval of its own.
-    final readsPerSecond = plan.steps
-        .where((s) => s.followUpOf == null)
-        .fold<double>(0, (sum, s) => sum + 1000 / s.intervalMs);
+    final readsPerSecond = plan.steps.fold<double>(
+      0,
+      (sum, s) => sum + 1000 / s.intervalMs,
+    );
     expect(readsPerSecond, lessThan(plan.limits.maxReadsPerSecond * 0.7));
   });
 
@@ -282,19 +268,16 @@ void main() {
       'vag29-7B_221e10',
       'vag29-7B_220319',
       'vag29-7B_220340',
-      'tyres_2218a0',
       'vag29-7B_2206c7',
       'module6_222af7',
       'vag29-7B_220588',
       'vag29-7B_22271d',
       'vag29-7B_2206c8',
-      'tyres_2218a1',
-      'tyres_2218a2',
-      'tyres_2218a3',
     ];
 
     test('reads only speed, energy, range, odometer, outside temp., '
-        'charging power, battery temp., tyres and the BMS DIDs', () {
+        'charging power, battery temp., the 12 V battery and the BMS '
+        'DIDs', () {
       expect(scoutOnlyPlan.steps.map((s) => s.signalId), baseSignalIds);
       final intervals = {
         for (final s in scoutOnlyPlan.steps) s.signalId: s.intervalMs,
@@ -310,7 +293,6 @@ void main() {
       expect(intervals['vag29-7B_220319'], 30000);
       expect(intervals['vag29-7B_220340'], 30000);
       expect(intervals['module6_222af7'], 60000);
-      expect(intervals['tyres_2218a0'], 120000);
     });
 
     test('reads the net charge counter every 30 s, the internal state of '
@@ -358,7 +340,6 @@ void main() {
           VehicleSignalIds.range,
           VehicleSignalIds.chargePower,
           VehicleSignalIds.battery12v,
-          VehicleSignalIds.tyreProbe,
           VehicleSignalIds.batteryTemp,
           VehicleSignalIds.soc0319,
           VehicleSignalIds.soc0340,
@@ -786,7 +767,7 @@ void main() {
       );
 
       final known = _readableProfileDids();
-      expect(withoutDiscovery.steps, hasLength(known + 19));
+      expect(withoutDiscovery.steps, hasLength(known + 15));
       expect(
         withoutDiscovery.steps.map((s) => s.signalId),
         isNot(contains('ecus11-7B0_222a00')),

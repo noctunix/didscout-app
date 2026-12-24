@@ -41,28 +41,31 @@ const String battery12vCommand = '222AF7';
 const String finCommand = '22$finDid';
 final String finSignalId = signalIdFor('module6', finCommand);
 
-/// The tyre pressure monitor. It belongs to the chassis gated group, so the
-/// poller reads it in that group's bursts: [tyresProbeSignalId], the first
-/// sensor slot, every [_tyresProbeIntervalMs], and the other three slots
-/// ([tyresFollowUpCommands]) as follow-ups of every probe it answered.
+/// The tyre pressure monitor, one of the chassis gated group's ECUs. It has
+/// tyre data only while the vehicle rolls: read at [tyresMinSpeedKmh] or
+/// more, its sensor slots carry values; below that it answers with a
+/// placeholder (pressure byte `FF`, temperature byte `A7`) from about 30 s
+/// on. No plan step addresses it: its slots ([tyresCommands]) are read as
+/// one batch of one-shots, at most every [tyresReadInterval] and only at
+/// that speed.
 const String tyresModuleId = 'tyres';
 const String tyresRequestHeader = '70B';
 const String tyresResponseHeader = '775';
-const int _tyresProbeIntervalMs = 120000;
-const String tyresProbeSignalId = VehicleSignalIds.tyreProbe;
-const String tyresProbeCommand = '2218A0';
 
-/// The reads of the sensor slots the probe does not cover, by signal id.
-const Map<String, String> tyresFollowUpCommands = {
+/// The speed from which the tyre pressure monitor has tyre data; the
+/// vehicle's own display names the same one.
+const int tyresMinSpeedKmh = 25;
+
+/// How often the tyre slots are read while the vehicle does
+/// [tyresMinSpeedKmh] or more.
+const Duration tyresReadInterval = Duration(seconds: 120);
+
+/// The read of every tyre sensor slot by signal id.
+const Map<String, String> tyresCommands = {
+  VehicleSignalIds.tyreProbe: '2218A0',
   'tyres_2218a1': '2218A1',
   'tyres_2218a2': '2218A2',
   'tyres_2218a3': '2218A3',
-};
-
-/// Every tyre read's command by signal id.
-const Map<String, String> tyresCommands = {
-  tyresProbeSignalId: tyresProbeCommand,
-  ...tyresFollowUpCommands,
 };
 
 /// Added to [AppSettings.readTimeoutMs] for [bmsModuleId]'s own read
@@ -163,12 +166,6 @@ const Map<String, LiveSignalSpec> liveSignalSpecs = {
     '220340',
     bmsResponseHeader,
     30000,
-  ),
-  tyresProbeSignalId: LiveSignalSpec(
-    tyresModuleId,
-    tyresProbeCommand,
-    tyresResponseHeader,
-    _tyresProbeIntervalMs,
   ),
   VehicleSignalIds.chargePowerMaxRaw: LiveSignalSpec(
     bmsModuleId,

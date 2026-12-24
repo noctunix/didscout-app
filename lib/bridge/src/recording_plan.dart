@@ -430,6 +430,8 @@ ObdPlanMessage buildRecordingPlan(
 
   final bms = bmsModule(settings);
 
+  // No step addresses the tyre module: the plan carries it so that the
+  // sidecar's plan line maps its one-shot reads to their headers.
   final tyres = tyresModule();
   final recordKnown =
       settings.recordingMode == RecordingMode.scoutAndRecordKnown;
@@ -501,16 +503,6 @@ ObdPlanMessage buildRecordingPlan(
         priority: true,
       ),
     ],
-    for (final MapEntry(key: signalId, value: command)
-        in tyresFollowUpCommands.entries)
-      ObdStepMessage(
-        signalId: signalId,
-        moduleId: tyresModuleId,
-        command: command,
-        responseHeader: tyresResponseHeader,
-        intervalMs: 0,
-        followUpOf: tyresProbeSignalId,
-      ),
   ];
   // A grouped DID is still a fixed one: a profile or discovered read of
   // it must not be planned singly on top of the group.
