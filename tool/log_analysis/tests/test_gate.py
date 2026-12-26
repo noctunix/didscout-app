@@ -147,3 +147,12 @@ def test_a_session_without_gated_requests_is_empty(tmp_path: Path) -> None:
     assert report.reads == ()
     assert report.bursts == ()
     assert report.longest_hold_ms is None
+
+
+def test_a_gated_read_carries_the_phase_it_was_sent_in(tmp_path: Path) -> None:
+    log = _log()
+    log.markers.append({"type": "phase", "phase": "charge", "at": iso(BASE_MS + 1000)})
+    log.positive("wheel", "18A0", BASE_MS, bytes([1]), header="7A9")
+    log.positive("wheel", "18A1", BASE_MS + 1000, bytes([1]), header="7A9")
+    report = analyse_gate(_load(log, tmp_path), RULES)
+    assert [read.phase for read in report.reads] == [None, "charge"]

@@ -319,6 +319,12 @@ def _parser() -> argparse.ArgumentParser:
         help="silence once the gate was shut (default: 46)",
     )
     gate.add_argument(
+        "--by-phase",
+        action="store_true",
+        help="one row per session and recording phase (drive, stand, charge, park): "
+        "whether the rules hold can depend on the vehicle's state",
+    )
+    gate.add_argument(
         "--misses",
         type=int,
         default=10,
@@ -711,9 +717,12 @@ def _run_gps(args: argparse.Namespace) -> list[str]:
     return render_table(header, rows, right={2, 3, 6, 7, 8, 9})
 
 
-def _answered_of(reads: Sequence[GatedRead], state: GateState) -> str:
-    matching = [read for read in reads if read.state == state]
-    return f"{sum(read.answered for read in matching)}/{len(matching)}"
+def _answered_by_state(reads: Sequence[GatedRead]) -> list[str]:
+    counts = []
+    for state in (GateState.OPEN, GateState.SETTLING, GateState.RECOVERING):
+        matching = [read for read in reads if read.state == state]
+        counts.append(f"{sum(read.answered for read in matching)}/{len(matching)}")
+    return counts
 
 
 def _run_gate(args: argparse.Namespace) -> list[str]:
@@ -726,6 +735,7 @@ def _run_gate(args: argparse.Namespace) -> list[str]:
     header = [
         "session",
         "start (UTC)",
+        *(["phase"] if args.by_phase else []),
         "open",
         "settling",
         "recovering",
@@ -740,18 +750,45 @@ def _run_gate(args: argparse.Namespace) -> list[str]:
         if not report.reads:
             continue
         durations = sorted(burst.duration_ms for burst in report.bursts)
-        rows.append(
-            [
-                session.id[:8],
-                format_utc(session.created_ms),
-                _answered_of(report.reads, GateState.OPEN),
-                _answered_of(report.reads, GateState.SETTLING),
-                _answered_of(report.reads, GateState.RECOVERING),
-                str(len(report.bursts)),
-                _seconds(durations[len(durations) // 2] if durations else None),
-                _seconds(report.longest_hold_ms),
-            ]
-        )
+        bursts = [
+            str(len(report.bursts)),
+            _seconds(durations[len(durations) // 2] if durations else None),
+            _seconds(report.longest_hold_ms),
+        ]
+        if args.by_phase:
+            by_phase: dict[str | None, list[GatedRead]] = {}
+            for read in report.reads:
+                by_phase.setdefault(read.phase, []).append(read)
+            rows.extend(
+                [
+                    session.id[:8],
+                    format_utc(session.created_ms),
+                    phase or "-",
+                    *_answered_by_state(reads),
+                    "",
+                    "",
+                    "",
+                ]
+                for phase, reads in by_phase.items()
+            )
+            rows.append(
+                [
+                    session.id[:8],
+                    format_utc(session.created_ms),
+                    "all",
+                    *_answered_by_state(report.reads),
+                    *bursts,
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    session.id[:8],
+                    format_utc(session.created_ms),
+                    *_answered_by_state(report.reads),
+                    *bursts,
+                ]
+            )
         unanswered = [
             read for read in report.reads if read.state == GateState.OPEN and not read.answered
         ]
@@ -764,7 +801,8 @@ def _run_gate(args: argparse.Namespace) -> list[str]:
             misses.append(f"{session.id[:8]}  ({len(unanswered) - args.misses} more)")
     if not rows:
         return ["no requests to gated ECUs"]
-    lines = render_table(header, rows, right={2, 3, 4, 5, 6, 7})
+    first_count = 3 if args.by_phase else 2
+    lines = render_table(header, rows, right=set(range(first_count, len(header))))
     if misses:
         lines.extend(["", "unanswered at an open gate:", *misses])
     return lines

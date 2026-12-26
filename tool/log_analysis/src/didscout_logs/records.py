@@ -118,8 +118,24 @@ class ExperimentMarker(_MarkerModel):
     reason: str | None = None
 
 
+class PhaseMarker(_MarkerModel):
+    """The vehicle entered a recording phase.
+
+    Attributes:
+        type: Always `phase`.
+        phase: `drive`, `stand`, `charge`, `park` or a phase a newer
+            app adds.
+        at: When the phase began.
+    """
+
+    type: Literal["phase"]
+    phase: str
+    at: AwareDatetime
+
+
 type Marker = Annotated[
-    ModulesMarker | ReadingMarker | ExperimentMarker, Field(discriminator="type")
+    ModulesMarker | ReadingMarker | ExperimentMarker | PhaseMarker,
+    Field(discriminator="type"),
 ]
 
-MARKER_TYPES = frozenset({"plan", "modules", "reading", "experiment"})
+MARKER_TYPES = frozenset({"plan", "modules", "reading", "experiment", "phase"})

@@ -57,6 +57,9 @@ uv run didscout-logs gps --min-steps 20 --top 10
 # ECUs that answer only while others are left alone: how their requests fared
 # with the gate open, settling or recovering.
 uv run didscout-logs gate --gated 7A1 7A2 --shutting 18DA99F1
+# The same per recording phase: whether the rules hold depends on the
+# vehicle's state.
+uv run didscout-logs gate --gated 7A1 7A2 --shutting 18DA99F1 --by-phase
 ```
 
 ### How the commands decide

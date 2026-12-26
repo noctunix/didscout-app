@@ -50,11 +50,14 @@ class GatedRead:
         state: Where the gate stood by the rules when it was sent.
         answered: Whether the ECU answered, positively or with a
             final negative response.
+        phase: The recording phase the vehicle was in; None before the
+            first phase marker.
     """
 
     read: Read
     state: GateState
     answered: bool
+    phase: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,7 +173,7 @@ def analyse_gate(session: Session, rules: GateRules) -> GateReport:
             answered = read.transport == TRANSPORT_OK and isinstance(
                 read.outcome, Positive | Negative
             )
-            reads.append(GatedRead(read, state, answered))
+            reads.append(GatedRead(read, state, answered, session.phase_at(read.started_ms)))
             if answered:
                 answered_since_shut = True
                 if burst and read.started_ms - burst[-1].end_ms > _BURST_GAP_MS:

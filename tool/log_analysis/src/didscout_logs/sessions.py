@@ -1,5 +1,6 @@
 """Loading recording sessions from a logs directory."""
 
+import bisect
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
@@ -18,6 +19,7 @@ from didscout_logs.records import (
     ExperimentMarker,
     Marker,
     ModulesMarker,
+    PhaseMarker,
     ReadingMarker,
     ReadRecord,
 )
@@ -138,6 +140,19 @@ class ExperimentStep:
 
 
 @dataclass(frozen=True, slots=True)
+class PhaseChange:
+    """The vehicle entered a recording phase.
+
+    Attributes:
+        phase: The phase, e.g. `drive`.
+        at_ms: When it began, in Unix milliseconds.
+    """
+
+    phase: str
+    at_ms: float
+
+
+@dataclass(frozen=True, slots=True)
 class Session:
     """One recording session with its markers.
 
@@ -149,6 +164,7 @@ class Session:
         experiment_steps: Every experiment marker, in file order.
         request_headers: Module id to request header, from the plan
             and modules markers.
+        phases: Every phase marker, in time order.
         grouped_split: The grouped positive exchanges whose reads were
             split per DID.
         grouped_unsplit: The grouped positive exchanges left as one
@@ -161,8 +177,22 @@ class Session:
     readings: tuple[Reading, ...]
     experiment_steps: tuple[ExperimentStep, ...]
     request_headers: dict[str, str]
+    phases: tuple[PhaseChange, ...] = ()
     grouped_split: int = 0
     grouped_unsplit: int = 0
+
+    def phase_at(self, at_ms: float) -> str | None:
+        """Look up the phase the vehicle was in at a moment.
+
+        Args:
+            at_ms: The moment, in Unix milliseconds.
+
+        Returns:
+            The phase of the last phase marker at or before the moment;
+            None before the first one.
+        """
+        index = bisect.bisect_right(self.phases, at_ms, key=lambda change: change.at_ms)
+        return self.phases[index - 1].phase if index else None
 
 
 def timestamp_ms(moment: datetime) -> float:
@@ -378,6 +408,16 @@ def _read_session(buffer: Path) -> Session:
             if isinstance(marker, ModulesMarker)
             for module in marker.modules
         },
+        phases=tuple(
+            sorted(
+                (
+                    PhaseChange(marker.phase, timestamp_ms(marker.at))
+                    for marker in markers
+                    if isinstance(marker, PhaseMarker)
+                ),
+                key=lambda change: change.at_ms,
+            )
+        ),
     )
 
 

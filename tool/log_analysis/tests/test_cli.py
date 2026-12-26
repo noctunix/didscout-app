@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from didscout_logs.cli import main
-from tests.synthetic import BASE_MS, SessionLog, mode1_reply, reply
+from tests.synthetic import BASE_MS, SessionLog, iso, mode1_reply, reply
 
 S = 1000
 DAY_MS = 86_400_000
@@ -244,3 +244,47 @@ def test_gate(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     assert run(capsys, "gate", "--logs", str(tmp_path), "--gated", "7B0", "--shutting", "7B1") == [
         "no requests to gated ECUs"
     ]
+
+
+def test_gate_by_phase(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    log = SessionLog("cccc0002")
+    log.markers.extend(
+        [
+            {
+                "type": "modules",
+                "at": "2023-11-15T00:00:00Z",
+                "modules": [
+                    {"id": "wheel", "request": "7A1", "response": "7A9"},
+                    {"id": "motor", "request": "18DA99F1", "response": "18DAF199"},
+                ],
+            },
+            {"type": "phase", "phase": "drive", "at": iso(BASE_MS)},
+            {"type": "phase", "phase": "charge", "at": iso(BASE_MS + 70 * S)},
+        ]
+    )
+    log.read("wheel", "18A0", BASE_MS - 1 * S, "NO DATA\r\r")
+    log.positive("motor", "F40D", BASE_MS + 50 * S, bytes([5]), header="18DAF199")
+    log.read("wheel", "18A0", BASE_MS + 52 * S, "NO DATA\r\r")
+    log.positive("wheel", "18A0", BASE_MS + 120 * S, bytes([1]), header="7A9")
+    log.positive("wheel", "18A1", BASE_MS + 121 * S, bytes([1]), header="7A9")
+    log.write(tmp_path)
+
+    out = run(
+        capsys,
+        "gate",
+        "--logs",
+        str(tmp_path),
+        "--gated",
+        "7a1",
+        "--shutting",
+        "18da99f1",
+        "--by-phase",
+    )
+    assert out[0].split()[:5] == ["session", "start", "(UTC)", "phase", "open"]
+    assert [line.split()[3:7] for line in out[1:5]] == [
+        ["-", "0/1", "0/0", "0/0"],
+        ["drive", "0/0", "0/1", "0/0"],
+        ["charge", "2/2", "0/0", "0/0"],
+        ["all", "2/3", "0/1", "0/0"],
+    ]
+    assert out[4].split()[7] == "1"
