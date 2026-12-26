@@ -835,9 +835,17 @@ class _ScoutingCard extends StatelessWidget {
                     children: [
                       Text(
                         '${state.ecuCount} known ECUs — '
-                        '${state.progressPercent.toStringAsFixed(0)}% scanned '
-                        '(${state.totalChecked} DIDs checked)',
+                        '${state.totalChecked} DIDs checked',
                       ),
+                      for (final (label, group) in [
+                        ('Scanned while driving', state.whileMoving),
+                        ('Only at standstill', state.standstillOnly),
+                      ])
+                        if (group.ecuCount > 0)
+                          Text(
+                            '$label: ${group.percent.floor()}% '
+                            'of ${group.ecuCount} ECUs',
+                          ),
                       Text(
                         '${state.totalHits} DIDs found total, '
                         '${state.sessionHits} this session',

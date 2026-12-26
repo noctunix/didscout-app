@@ -1526,11 +1526,11 @@ void main() {
 
       final progress = engine.scanProgress();
 
-      // The vag-ppe seed ECUs (scanPosition 0) dilute the overall
-      // percentage -- only check 'only' isn't the sole contributor and the
-      // value is between 0 and 100.
-      expect(progress.percent, greaterThan(0));
-      expect(progress.percent, lessThan(100));
+      // The vag-ppe seed ECUs (scanPosition 0, unnamed like 'only') dilute
+      // the percentage -- only check 'only' isn't the sole contributor and
+      // the value is between 0 and 100.
+      expect(progress.standstillOnly.percent, greaterThan(0));
+      expect(progress.standstillOnly.percent, lessThan(100));
       engine.dispose();
     });
 
@@ -1563,7 +1563,46 @@ void main() {
 
       final progress = engine.scanProgress();
 
-      expect(progress.percent, 100);
+      expect(progress.standstillOnly.percent, 100);
+      engine.dispose();
+    });
+
+    test('ECUs scanned while moving and those scanned only at standstill '
+        'are counted apart', () {
+      final state = DiscoveryState(
+        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+      );
+      final ranges = [(0x2A00, 0x2A0F)];
+      final priorityLength = priorityDidOrder(ranges).length;
+      EcuInfo ecu(String requestHeader, String name, int scanPosition) =>
+          EcuInfo(
+            requestHeader: requestHeader,
+            protocol: 6,
+            discoverRanges: ranges,
+            identification: {'F197': name},
+            scanPosition: scanPosition,
+          );
+      final engine = DiscoveryEngine(
+        executor: FakeExecutor(),
+        state: state,
+        onHit: (_, _, _) {},
+      )..gatedRequestHeaders = {'713'};
+      state.ecus
+        ..clear()
+        ..['gateway'] = ecu('710', 'Gateway', priorityLength)
+        ..['cluster'] = ecu('714', 'Kombiinstrument', priorityLength)
+        ..['brakes'] = ecu('713', 'Bremsen', 0)
+        ..['steering'] = ecu('712', 'EPS', priorityLength ~/ 2);
+
+      final progress = engine.scanProgress();
+
+      expect(progress.ecuCount, 4);
+      expect(progress.whileMoving, (ecuCount: 2, percent: 100.0));
+      expect(progress.standstillOnly.ecuCount, 2);
+      expect(
+        progress.standstillOnly.percent,
+        (priorityLength ~/ 2) / (2 * priorityLength) * 100,
+      );
       engine.dispose();
     });
 

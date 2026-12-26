@@ -32,7 +32,8 @@ enum DiscoveryActivity {
 class DiscoveryUiState {
   const DiscoveryUiState({
     required this.ecuCount,
-    required this.progressPercent,
+    required this.whileMoving,
+    required this.standstillOnly,
     required this.totalChecked,
     required this.totalHits,
     required this.sessionHits,
@@ -44,14 +45,18 @@ class DiscoveryUiState {
   /// Number of ECUs known so far (seeded plus discovered).
   final int ecuCount;
 
-  /// Overall DID scan progress against every known ECU's priority DID
-  /// ranges, 0-100 (see `DiscoveryEngine.scanProgress`).
-  final double progressPercent;
+  /// Scan progress of the ECUs scanned while moving, against their
+  /// priority DID ranges (see `DiscoveryEngine.scanProgress`).
+  final GroupScanProgress whileMoving;
+
+  /// Scan progress of the ECUs scanned only at standstill, against their
+  /// priority DID ranges (see `DiscoveryEngine.scanProgress`).
+  final GroupScanProgress standstillOnly;
 
   /// Total DIDs checked (any outcome) across every known ECU, regardless
-  /// of range -- shown alongside [progressPercent] since that percentage,
-  /// denominated against priority ranges only, caps at 100% long before
-  /// scanning is actually exhausted.
+  /// of range -- shown alongside [whileMoving] and [standstillOnly] since
+  /// their percentages, denominated against priority ranges only, cap at
+  /// 100% long before scanning is actually exhausted.
   final int totalChecked;
 
   /// Total DIDs discovered across every known ECU, ever (persisted).
@@ -97,7 +102,8 @@ DiscoveryUiState buildDiscoveryUiState({
   if (!allowedToRun) {
     return DiscoveryUiState(
       ecuCount: progress.ecuCount,
-      progressPercent: progress.percent,
+      whileMoving: progress.whileMoving,
+      standstillOnly: progress.standstillOnly,
       totalChecked: progress.totalChecked,
       totalHits: totalHits,
       sessionHits: sessionHits,
@@ -118,7 +124,8 @@ DiscoveryUiState buildDiscoveryUiState({
   if (stationary && incompleteInventory) {
     return DiscoveryUiState(
       ecuCount: progress.ecuCount,
-      progressPercent: progress.percent,
+      whileMoving: progress.whileMoving,
+      standstillOnly: progress.standstillOnly,
       totalChecked: progress.totalChecked,
       totalHits: totalHits,
       sessionHits: sessionHits,
@@ -140,7 +147,8 @@ DiscoveryUiState buildDiscoveryUiState({
     final ecu = engine.state.ecus[nextEcuId]!;
     return DiscoveryUiState(
       ecuCount: progress.ecuCount,
-      progressPercent: progress.percent,
+      whileMoving: progress.whileMoving,
+      standstillOnly: progress.standstillOnly,
       totalChecked: progress.totalChecked,
       totalHits: totalHits,
       sessionHits: sessionHits,
@@ -168,7 +176,8 @@ DiscoveryUiState buildDiscoveryUiState({
 
   return DiscoveryUiState(
     ecuCount: progress.ecuCount,
-    progressPercent: progress.percent,
+    whileMoving: progress.whileMoving,
+    standstillOnly: progress.standstillOnly,
     totalChecked: progress.totalChecked,
     totalHits: totalHits,
     sessionHits: sessionHits,

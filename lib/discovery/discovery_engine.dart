@@ -48,6 +48,11 @@ Duration noDataAsleepPause(int streak) {
 /// single frame, since the ELM327 command set cannot send a segmented one.
 const int maxDidsPerGroupedRead = 3;
 
+/// Scan progress of one group of ECUs: how many there are and the
+/// percentage (0-100) of their priority scan orders already visited, see
+/// [DiscoveryEngine.scanProgress].
+typedef GroupScanProgress = ({int ecuCount, double percent});
+
 /// Multi-DID calibration reads without a usable answer after which an
 /// ECU's [EcuInfo.multiDid] is given up as unsupported.
 const int maxMultiDidCalibrationFailures = 3;
@@ -1307,10 +1312,14 @@ class DiscoveryEngine {
     required bool stationary,
     required DateTime now,
   }) =>
-      (stationary ||
-          !(_isGated(ecuId) ||
-              movingDiscoveryBlocked(state.ecus[ecuId]!.f197Name))) &&
+      (stationary || !scansOnlyAtStandstill(ecuId)) &&
       hasDiscoveryWork(ecuId, now);
+
+  /// Whether [ecuId] is scanned only while the vehicle stands still: it is
+  /// in [gatedRequestHeaders], or its name makes it
+  /// [movingDiscoveryBlocked].
+  bool scansOnlyAtStandstill(String ecuId) =>
+      _isGated(ecuId) || movingDiscoveryBlocked(state.ecus[ecuId]!.f197Name);
 
   /// What [ecuId]'s next batch would read, without submitting anything:
   /// DIDs an earlier batch sent but never got an answer for first
@@ -1754,38 +1763,52 @@ class DiscoveryEngine {
     }
   }
 
-  /// Overall DID scan progress across every known ECU: the ECU count, the
-  /// percentage (0-100) of each ECU's own *priority* scan order
-  /// ([priorityDidOrder] -- profile ranges plus the standardized
-  /// high-value ranges) already visited, averaged by position rather than
-  /// per-ECU -- an ECU with a longer priority order counts proportionally
-  /// more -- and [totalChecked], the raw DID count read across every
-  /// known ECU regardless of range. The percentage is denominated against
-  /// [priorityDidOrder] rather than the full 64k-DID [discoveryDidOrder]:
-  /// the latter would barely move within one recording and make the
-  /// Scouting card look stuck at 0% even after thousands of reads.
-  ({int ecuCount, double percent, int totalChecked}) scanProgress() {
-    if (state.ecus.isEmpty) {
-      return (ecuCount: 0, percent: 0, totalChecked: 0);
-    }
-    var totalPositions = 0;
-    var totalPriorityLength = 0;
+  /// DID scan progress across every known ECU: the ECU count,
+  /// [totalChecked], the raw DID count read across every known ECU
+  /// regardless of range, and the progress of the ECUs scanned while
+  /// moving and of those scanned only at standstill
+  /// ([scansOnlyAtStandstill]) apart, since the second group advances only
+  /// while the vehicle stands still. A group's percentage (0-100) is the
+  /// share of its ECUs' *priority* scan orders ([priorityDidOrder] --
+  /// profile ranges plus the standardized high-value ranges) already
+  /// visited, averaged by position rather than per ECU: an ECU with a
+  /// longer priority order counts proportionally more. It is denominated
+  /// against [priorityDidOrder] rather than the full 64k-DID
+  /// [discoveryDidOrder], which would barely move within one recording;
+  /// reads past an ECU's priority order count in [totalChecked] only.
+  ({
+    int ecuCount,
+    int totalChecked,
+    GroupScanProgress whileMoving,
+    GroupScanProgress standstillOnly,
+  })
+  scanProgress() {
     var totalChecked = 0;
-    for (final entry in state.ecus.entries) {
+    final positions = [0, 0];
+    final lengths = [0, 0];
+    final counts = [0, 0];
+    for (final MapEntry(key: ecuId, value: ecu) in state.ecus.entries) {
+      final group = scansOnlyAtStandstill(ecuId) ? 1 : 0;
       final priorityLength = _priorityOrderFor(
-        entry.key,
-        entry.value.discoverRanges,
+        ecuId,
+        ecu.discoverRanges,
       ).length;
-      totalPriorityLength += priorityLength;
-      totalPositions += entry.value.scanPosition.clamp(0, priorityLength);
-      totalChecked += entry.value.scanPosition;
+      counts[group] += 1;
+      lengths[group] += priorityLength;
+      positions[group] += ecu.scanPosition.clamp(0, priorityLength);
+      totalChecked += ecu.scanPosition;
     }
+    GroupScanProgress groupProgress(int group) => (
+      ecuCount: counts[group],
+      percent: lengths[group] == 0
+          ? 0
+          : positions[group] / lengths[group] * 100,
+    );
     return (
       ecuCount: state.ecus.length,
-      percent: totalPriorityLength == 0
-          ? 0
-          : totalPositions / totalPriorityLength * 100,
       totalChecked: totalChecked,
+      whileMoving: groupProgress(0),
+      standstillOnly: groupProgress(1),
     );
   }
 
