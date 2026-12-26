@@ -2,7 +2,7 @@ name: didscout_app
 description: "Android companion to didscout: read-only vehicle recording over a BLE OBD adapter"
 publish_to: 'none'
 
-version: 1.13.0+22
+version: 1.14.0+23
 
 environment:
   sdk: ^3.12.0
