@@ -1229,6 +1229,18 @@ void main() {
           state: state,
           onHit: (_, _, _) {},
         );
+        // The unnamed seed ECUs are scanned only at standstill and still
+        // have their priority orders ahead of them, which would leave a
+        // stationary round to them alone; a named ECU with work keeps
+        // the rotation going instead.
+        state.ecus
+          ..removeWhere((key, _) => key != 'only')
+          ..['other'] = EcuInfo(
+            requestHeader: '7B1',
+            responseHeader: '7B9',
+            protocol: 6,
+            identification: {'F197': 'Gateway'},
+          );
         executor.respond = (step) => ProbeResult(
           signalId: step.signalId,
           status: const ProbeOk(),
@@ -1243,7 +1255,7 @@ void main() {
         expect(executor.queueDepth, 0);
 
         // 'only' is now fully scanned; a second call never touches it
-        // again even though other seeded ECUs still have work.
+        // again even though another ECU still has work.
         await engine.pump(stationary: true, now: now);
         await settleDiscovery();
         expect(state.ecus['only']!.scanPosition, fullOrderLength);
@@ -1298,135 +1310,129 @@ void main() {
       engine.dispose();
     });
 
-    test('an ECU with its discover ranges left gets a batch every round, '
-        'then goes back to the rotation', () async {
-      final executor = FakeExecutor();
-      final state = DiscoveryState(
-        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
-      );
-      final ids = [for (var i = 0; i < 6; i++) 'ecu$i'];
-      for (var i = 0; i < ids.length; i++) {
-        state.ecus[ids[i]] = EcuInfo(requestHeader: 'H$i', protocol: 6);
-      }
-      // Two batches' worth of discover ranges, and last in key order, so
-      // plain rotation would reach it only in the fourth round.
-      state.ecus['targeted'] = EcuInfo(
-        requestHeader: '7A1',
-        protocol: 6,
-        discoverRanges: [(0x2A00, 0x2A1F)],
-      );
-      final engine = DiscoveryEngine(
-        executor: executor,
-        state: state,
-        onHit: (_, _, _) {},
-        // 2 ECUs' worth (16 DIDs each) per round.
-        maxQueueDepth: 32,
-      );
-      state.ecus.removeWhere((id, _) => id != 'targeted' && !ids.contains(id));
-      executor.respond = (step) => ProbeResult(
-        signalId: step.signalId,
-        status: const ProbeOk(),
-        at: now,
-      );
-      Map<String, int> positions() => {
-        for (final entry in state.ecus.entries)
-          entry.key: entry.value.scanPosition,
-      };
-
-      await engine.pump(stationary: true, now: now);
-      await settleDiscovery();
-      expect(positions(), {
-        'ecu0': 16,
-        'ecu1': 0,
-        'ecu2': 0,
-        'ecu3': 0,
-        'ecu4': 0,
-        'ecu5': 0,
-        'targeted': 16,
-      });
-
-      await engine.pump(stationary: true, now: now);
-      await settleDiscovery();
-      expect(positions(), {
-        'ecu0': 16,
-        'ecu1': 16,
-        'ecu2': 0,
-        'ecu3': 0,
-        'ecu4': 0,
-        'ecu5': 0,
-        'targeted': 32,
-      });
-
-      await engine.pump(stationary: true, now: now);
-      await settleDiscovery();
-      await engine.pump(stationary: true, now: now);
-      await settleDiscovery();
-      expect(positions(), {
-        for (final id in ids) id: 16,
-        'targeted': 32,
-      }, reason: 'once its discover ranges are scanned, it waits its turn');
-
-      await engine.pump(stationary: true, now: now);
-      await settleDiscovery();
-      expect(state.ecus['targeted']!.scanPosition, 48);
-      expect(state.ecus['ecu0']!.scanPosition, 32);
-
-      engine.dispose();
-    });
-
-    test('a focus ECU gets a batch every round; without a focus it waits its '
-        'turn in the rotation', () async {
-      Future<Map<String, int>> positionsAfterThreeRounds(
-        Set<String> focus,
-      ) async {
-        final executor = FakeExecutor();
-        final state = DiscoveryState(
-          inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
-        );
-        final ids = [for (var i = 0; i < 6; i++) 'ecu$i'];
-        for (var i = 0; i < ids.length; i++) {
-          state.ecus[ids[i]] = EcuInfo(requestHeader: 'H$i', protocol: 6);
-        }
-        // Last in key order and without discover ranges, so plain
-        // rotation would reach it only in the fourth round.
-        state.ecus['focus'] = EcuInfo(requestHeader: '7A1', protocol: 6);
-        final engine = DiscoveryEngine(
-          executor: executor,
-          state: state,
-          onHit: (_, _, _) {},
-          // 2 ECUs' worth (16 DIDs each) per round.
-          maxQueueDepth: 32,
-        )..focusRequestHeaders = focus;
-        state.ecus.removeWhere((id, _) => id != 'focus' && !ids.contains(id));
-        executor.respond = (step) => ProbeResult(
+    test('a round takes an ECU within its priority order before one past '
+        'it', () async {
+      final executor = FakeExecutor()
+        ..respond = (step) => ProbeResult(
           signalId: step.signalId,
           status: const ProbeOk(),
           at: now,
         );
-        for (var round = 0; round < 3; round++) {
-          await engine.pump(stationary: true, now: now);
-          await settleDiscovery();
-        }
-        engine.dispose();
-        return {
-          for (final entry in state.ecus.entries)
-            entry.key: entry.value.scanPosition,
-        };
-      }
+      final state = DiscoveryState(
+        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+      );
+      final priorityLength = priorityDidOrder(const []).length;
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+        // One ECU's worth per round.
+        maxQueueDepth: 16,
+      );
+      state.ecus
+        ..clear()
+        ..['past'] = EcuInfo(
+          requestHeader: '710',
+          protocol: 6,
+          identification: {'F197': 'Gateway'},
+          scanPosition: priorityLength,
+        )
+        ..['within'] = EcuInfo(
+          requestHeader: '714',
+          protocol: 6,
+          identification: {'F197': 'Kombiinstrument'},
+        );
 
-      expect(await positionsAfterThreeRounds({'7A1'}), {
-        'ecu0': 16,
-        'ecu1': 16,
-        'ecu2': 16,
-        'ecu3': 0,
-        'ecu4': 0,
-        'ecu5': 0,
-        'focus': 48,
-      });
-      expect(await positionsAfterThreeRounds(const {}), {
-        for (var i = 0; i < 6; i++) 'ecu$i': 16,
-        'focus': 0,
-      });
+      await engine.pump(stationary: false, now: now);
+      await settleDiscovery();
+
+      expect(state.ecus['past']!.scanPosition, priorityLength);
+      expect(state.ecus['within']!.scanPosition, 16);
+      engine.dispose();
+    });
+
+    test('at standstill an ECU past its priority order waits while an '
+        'ungated one scanned only at standstill has work within its own; '
+        'moving, it is scanned', () async {
+      final executor = FakeExecutor()
+        ..respond = (step) => ProbeResult(
+          signalId: step.signalId,
+          status: const ProbeOk(),
+          at: now,
+        );
+      final state = DiscoveryState(
+        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+      );
+      final priorityLength = priorityDidOrder(const []).length;
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+      );
+      state.ecus
+        ..clear()
+        ..['past'] = EcuInfo(
+          requestHeader: '710',
+          protocol: 6,
+          identification: {'F197': 'Gateway'},
+          scanPosition: priorityLength,
+        )
+        ..['unnamed'] = EcuInfo(requestHeader: '18DA13F1', protocol: 7);
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(state.ecus['past']!.scanPosition, priorityLength);
+      expect(state.ecus['unnamed']!.scanPosition, 16);
+
+      await engine.pump(stationary: false, now: now);
+      await settleDiscovery();
+
+      expect(state.ecus['past']!.scanPosition, priorityLength + 16);
+      expect(state.ecus['unnamed']!.scanPosition, 16);
+      engine.dispose();
+    });
+
+    test('at standstill a gated ECU with work within its priority order does '
+        'not hold back an ECU past its own', () async {
+      final executor = FakeExecutor()
+        ..respond = (step) => ProbeResult(
+          signalId: step.signalId,
+          status: const ProbeOk(),
+          at: now,
+        );
+      final state = DiscoveryState(
+        inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
+      );
+      final priorityLength = priorityDidOrder(const []).length;
+      final engine = DiscoveryEngine(
+        executor: executor,
+        state: state,
+        onHit: (_, _, _) {},
+      )..gatedRequestHeaders = {'713'};
+      state.ecus
+        ..clear()
+        ..['past'] = EcuInfo(
+          requestHeader: '710',
+          protocol: 6,
+          identification: {'F197': 'Gateway'},
+          scanPosition: priorityLength,
+        )
+        ..['brakes'] = EcuInfo(
+          requestHeader: '713',
+          protocol: 6,
+          identification: {'F197': 'Bremsen'},
+        );
+
+      await engine.pump(stationary: true, now: now);
+      await settleDiscovery();
+
+      expect(state.ecus['past']!.scanPosition, priorityLength + 16);
+      expect(
+        state.ecus['brakes']!.scanPosition,
+        discoveryBatchSize * gatedBatchSizeFactor,
+      );
+      engine.dispose();
     });
 
     test('pump gives another ECU a round while an earlier one\'s slice is '
@@ -3367,15 +3373,21 @@ void main() {
 
       await engine.runDiscoveryBatchGroup(['gated', 'plain'], now);
 
-      const roundDeadline = Duration(seconds: 30 + 2 * 32);
-      expect(waits.where((wait) => wait == roundDeadline), hasLength(16));
+      const gatedSlice = discoveryBatchSize * gatedBatchSizeFactor;
+      const roundDeadline = Duration(
+        seconds: 30 + 2 * (gatedSlice + discoveryBatchSize),
+      );
+      expect(
+        waits.where((wait) => wait == roundDeadline),
+        hasLength(discoveryBatchSize),
+      );
       expect(
         waits.where(
           (wait) => wait == roundDeadline + const Duration(minutes: 3),
         ),
-        hasLength(16),
+        hasLength(gatedSlice),
       );
-      expect(waits, hasLength(32));
+      expect(waits, hasLength(gatedSlice + discoveryBatchSize));
 
       engine.dispose();
     });
@@ -3481,7 +3493,10 @@ void main() {
 
       expect(submittedModules(executor), {'brakes', 'plain'});
       expect(engine.selectNextEcuForScan(stationary: true, now: now), 'brakes');
-      expect(state.ecus['brakes']!.scanPosition, 16);
+      expect(
+        state.ecus['brakes']!.scanPosition,
+        discoveryBatchSize * gatedBatchSizeFactor,
+      );
 
       engine.dispose();
     });
@@ -3527,48 +3542,60 @@ void main() {
       expect(await secondRound(const {}), isEmpty);
     });
 
-    test('a fourth gated ECU gets no slice while three are in flight, and '
-        'gets one once one of them is through', () async {
+    test('one gated ECU more than maxGatedSlicesInFlight gets no slice while '
+        'the others are in flight, and gets one once one of them is '
+        'through', () async {
       final executor = FakeExecutor();
       final state = DiscoveryState(
         inventoryStagesDone: {'ecus11', 'ecus29', 'vag29'},
       );
+      final headers = [
+        for (var i = 0; i <= maxGatedSlicesInFlight; i++)
+          (0x7A0 + i).toRadixString(16).toUpperCase(),
+      ];
+      final first = [
+        for (final header in headers.take(headers.length - 1)) 'e$header',
+      ];
+      final last = 'e${headers.last}';
       final engine = DiscoveryEngine(
         executor: executor,
         state: state,
         onHit: (_, _, _) {},
         delay: (_) => Completer<void>().future,
-      )..gatedRequestHeaders = {'712', '713', '715', '70C'};
+      )..gatedRequestHeaders = headers.toSet();
       state.ecus
         ..clear()
-        ..['steering'] = ecu('712')
-        ..['brakes'] = ecu('713')
-        ..['airbag'] = ecu('715')
-        ..['column'] = ecu('70C');
-      executor.droppedSignalIds
-        ..addAll(firstBatchSignalIds('steering'))
-        ..addAll(firstBatchSignalIds('brakes'))
-        ..addAll(firstBatchSignalIds('airbag'));
+        ..addAll({for (final header in headers) 'e$header': ecu(header)});
+      const gatedSlice = discoveryBatchSize * gatedBatchSizeFactor;
+      List<String> firstSliceSignalIds(String ecuId) => [
+        for (final did in discoveryDidOrder(const [
+          (0x2A00, 0x2A0F),
+        ]).take(gatedSlice))
+          signalIdFor(ecuId, '22${hex4(did)}'),
+      ];
+      for (final id in first) {
+        executor.droppedSignalIds.addAll(firstSliceSignalIds(id));
+      }
       executor.respond = (step) => ok(step.signalId);
 
       await engine.pump(stationary: true, now: now);
       await settleDiscovery();
-      expect(submittedModules(executor), {'steering', 'brakes', 'airbag'});
+      expect(submittedModules(executor), first.toSet());
 
       executor.submittedSteps.clear();
       await engine.pump(stationary: true, now: now);
       await settleDiscovery();
       expect(executor.submittedSteps, isEmpty);
-      expect(state.ecus['column']!.scanPosition, 0);
+      expect(state.ecus[last]!.scanPosition, 0);
 
-      firstBatchSignalIds('steering').map(ok).forEach(executor.deliver);
+      firstSliceSignalIds(first.first).map(ok).forEach(executor.deliver);
       await settleDiscovery();
-      expect(state.ecus['steering']!.scanPosition, 16);
+      expect(state.ecus[first.first]!.scanPosition, gatedSlice);
       await engine.pump(stationary: true, now: now);
       await settleDiscovery();
 
-      expect(submittedModules(executor), {'column'});
-      expect(state.ecus['column']!.scanPosition, 16);
+      expect(submittedModules(executor), {last});
+      expect(state.ecus[last]!.scanPosition, gatedSlice);
 
       engine.dispose();
     });

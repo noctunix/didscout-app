@@ -39,6 +39,7 @@ class FakeExecutor implements ReadExecutor {
   final StreamController<ProbeResult> _controller =
       StreamController<ProbeResult>.broadcast();
   int _queueDepth = 0;
+  final List<String> _withheld = [];
 
   @override
   Stream<ProbeResult> get results => _controller.stream;
@@ -56,6 +57,7 @@ class FakeExecutor implements ReadExecutor {
     for (final step in steps) {
       _queueDepth += 1;
       if (droppedSignalIds.contains(step.signalId)) {
+        _withheld.add(step.signalId);
         continue;
       }
       final result = respond(step);
@@ -68,8 +70,14 @@ class FakeExecutor implements ReadExecutor {
 
   /// Delivers [result] as if the plugin reported it, independently of
   /// any submitted step -- e.g. a reply that arrives after its batch's
-  /// deadline.
-  void deliver(ProbeResult result) => _controller.add(result);
+  /// deadline. Like the plugin, the result of a submitted step whose
+  /// result was withheld ([droppedSignalIds]) leaves the queue.
+  void deliver(ProbeResult result) {
+    if (_withheld.remove(result.signalId)) {
+      _queueDepth -= 1;
+    }
+    _controller.add(result);
+  }
 
   Future<void> close() => _controller.close();
 }

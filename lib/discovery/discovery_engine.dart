@@ -78,9 +78,16 @@ const Duration defaultBatchDeadlineBase = Duration(seconds: 30);
 const Duration gatedBatchDeadlineExtra = Duration(minutes: 3);
 
 /// Most slices on ECUs in [DiscoveryEngine.gatedRequestHeaders] that are
-/// in flight at once: three slices of [discoveryBatchSize] steps are about
-/// what one burst reads.
-const int maxGatedSlicesInFlight = 3;
+/// in flight at once.
+const int maxGatedSlicesInFlight = 6;
+
+/// How many times [DiscoveryEngine.batchSize] DIDs a slice on an ECU in
+/// [DiscoveryEngine.gatedRequestHeaders] reads. A burst ends as soon as
+/// the group has nothing queued and is followed by the whole recovery
+/// time, so it has to find enough queued to fill its open time: an ECU
+/// has one slice in flight, and a slice of grouped reads takes a third
+/// of its DIDs in requests.
+const int gatedBatchSizeFactor = 3;
 
 /// Default pause before retrying a batch [ReadExecutor.submit] rejected.
 const Duration defaultSubmitBackoff = Duration(seconds: 10);
@@ -917,6 +924,10 @@ class DiscoveryEngine {
   List<int> _priorityOrderFor(String ecuId, List<(int, int)> ranges) =>
       _priorityOrderCache.putIfAbsent(ecuId, () => priorityDidOrder(ranges));
 
+  /// Whether [ecuId]'s scan has not yet passed its [priorityDidOrder].
+  bool _hasPriorityWork(String ecuId, EcuInfo ecu) =>
+      ecu.scanPosition < _priorityOrderFor(ecuId, ecu.discoverRanges).length;
+
   /// Whether [ecuId]'s scan has not yet passed the DIDs of its own
   /// [EcuInfo.discoverRanges].
   bool _hasProfileRangeWork(String ecuId, EcuInfo ecu) =>
@@ -1338,7 +1349,8 @@ class DiscoveryEngine {
     if (ecu == null) {
       return null;
     }
-    final unanswered = ecu.unanswered.take(batchSize).toList();
+    final size = _isGated(ecuId) ? batchSize * gatedBatchSizeFactor : batchSize;
+    final unanswered = ecu.unanswered.take(size).toList();
     if (unanswered.isNotEmpty) {
       return (
         dids: unanswered,
@@ -1346,7 +1358,7 @@ class DiscoveryEngine {
         rawAdvance: 0,
       );
     }
-    final retry = ecu.retryQueue.take(batchSize).toList();
+    final retry = ecu.retryQueue.take(size).toList();
     if (retry.isNotEmpty) {
       return (
         dids: retry,
@@ -1358,7 +1370,7 @@ class DiscoveryEngine {
     final order = _orderFor(ecuId, ecu.discoverRanges);
     final dids = <String>[];
     var cursor = ecu.scanPosition;
-    while (dids.length < batchSize && cursor < order.length) {
+    while (dids.length < size && cursor < order.length) {
       final did = hex4(order[cursor]);
       cursor += 1;
       if (!ecu.slow.contains(did) && !ecu.oversized.contains(did)) {
@@ -1843,7 +1855,16 @@ class DiscoveryEngine {
   /// against [maxQueueDepth]: a few of them waiting must not keep every
   /// other ECU from being scanned.
   ///
-  /// The remaining room is filled starting from just after wherever the
+  /// The remaining room goes to the ECUs whose scan has not yet passed
+  /// their [priorityDidOrder] first, then to every other one. While
+  /// [stationary] and an ECU scanned only at standstill
+  /// ([scansOnlyAtStandstill]) and not gated still has work within its
+  /// priority order, the others get none: the time at a standstill is
+  /// what such an ECU has, and a scan past an ECU's priority order can run
+  /// on while moving. A gated ECU's work does not hold them back: it is
+  /// read in the group's bursts, which take every slot while they last.
+  ///
+  /// Both are taken starting from just after wherever the
   /// previous round left off ([_roundRobinCursor]) rather than always from
   /// the first known ECU: an ECU with a long scan order always has more
   /// work left than one near the end of its own, so starting from the
@@ -1902,13 +1923,30 @@ class DiscoveryEngine {
 
     addPreferred(_hasProfileRangeWork);
     addPreferred((_, ecu) => focusRequestHeaders.contains(ecu.requestHeader));
-    var considered = 0;
-    while (considered < keys.length && !roundFull()) {
-      final ecuId = keys[(_roundRobinCursor + considered) % keys.length];
-      considered += 1;
-      if (eligible(ecuId)) {
-        round.add(ecuId);
+    int addRotating(bool Function(String ecuId, EcuInfo ecu) preferred) {
+      var considered = 0;
+      while (considered < keys.length && !roundFull()) {
+        final ecuId = keys[(_roundRobinCursor + considered) % keys.length];
+        considered += 1;
+        if (preferred(ecuId, state.ecus[ecuId]!) && eligible(ecuId)) {
+          round.add(ecuId);
+        }
       }
+      return considered;
+    }
+
+    var considered = addRotating(_hasPriorityWork);
+    final standstillPriorityWork =
+        stationary &&
+        keys.any(
+          (ecuId) =>
+              scansOnlyAtStandstill(ecuId) &&
+              !_isGated(ecuId) &&
+              _hasPriorityWork(ecuId, state.ecus[ecuId]!) &&
+              hasDiscoveryWork(ecuId, now),
+        );
+    if (!standstillPriorityWork && !roundFull()) {
+      considered = addRotating((_, _) => true);
     }
     _roundRobinCursor = (_roundRobinCursor + considered) % keys.length;
     if (round.isEmpty) {
